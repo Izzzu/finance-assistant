@@ -17,3 +17,13 @@ statements/
 .DS_Store
 # Private planning notes - never commit
 .context/
+# Terraform: state, variable values and backend settings stay on your machine (the repo is public)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars
+backend.hcl
+*.tfplan
+crash.log
+crash.*.log
