@@ -13,8 +13,6 @@ bakeoff/.cache/
 bakeoff/.synthetic-run.log
 # Your own statements - never commit
 statements/
-# Docling's local models (downloaded once)
-.models/
 # macOS folder metadata
 .DS_Store
 # Private planning notes - never commit

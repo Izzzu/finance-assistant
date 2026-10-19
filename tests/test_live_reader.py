@@ -1,4 +1,4 @@
-"""LIVE: the real statement reader (Docling + your local Ollama model) on all synthetic statements.
+"""LIVE: the real statement reader (pdfplumber + your local Ollama model) on all synthetic statements.
 
     uv run pytest -m live -s        # needs Ollama running with the parser model (default qwen3:8b)
 

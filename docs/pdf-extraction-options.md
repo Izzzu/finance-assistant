@@ -1,22 +1,117 @@
 # Reading statements without per-bank rules: options (October 2026)
 
-> **Outcome (built 2026-10-16).** The shipped reader differs from the recommendation below.
-> Its design is a mix of B and D:
-> - **Docling** turns each page into Markdown, from the PDF's text layer (no OCR).
-> - The **text model** (`qwen3:8b`, temperature 0, fixed seed) turns each page's Markdown into
->   JSON rows plus the opening and closing balance.
+> **Outcome (built 2026-10-16; page reader replaced 2026-10-19).** The shipped reader differs
+> from the recommendation below:
+> - **pdfplumber** turns each page's text layer into lines of text, with each amount in a table
+>   labelled by its column header. No OCR, no models. From 2026-10-16 to 2026-10-19 this step was
+>   **Docling** (option B), which turned each page into Markdown. The comparison below shows why it
+>   was replaced.
+> - The **text model** (`qwen3:8b`, temperature 0, fixed seed) turns each page into JSON rows plus
+>   the opening and closing balance.
 > - **Generic checks** follow: every amount and running balance must be printed in the text
 >   layer, and opening + movements = closing, or the running balances must follow row by row.
 >
 > Not built: the vision model (C), the second method with row-by-row agreement, and the
 > date check against the text layer. The rule parser (A) was not kept as a fallback; it
-> survives only as a test helper (`tests/reference_rules.py`). Docling's output is cached
-> in memory per file hash; the stored rows are deduplicated by hash, so a re-scan adds
-> nothing. The bake-off's results aren't recorded here. The current design is in
-> [ARCHITECTURE.md](ARCHITECTURE.md).
+> survives only as a test helper (`tests/reference_rules.py`). Stored rows are deduplicated by
+> hash, so a re-scan adds nothing. The current design is in [ARCHITECTURE.md](ARCHITECTURE.md).
 >
-> The text below is the analysis as written before the rebuild. "Current approach" there
-> means the old rule-based reader.
+> The sections after the comparison are the analysis as written before the 2026-10-16 rebuild.
+> "Current approach" there means the old rule-based reader.
+
+## Reader comparison: Docling vs pdfplumber (2026-10-19)
+
+**Why.** Docling is heavy for a hosted setup:
+
+- about 1.2 GB of packages (torch 555 MB, OpenCV 122 MB, SciPy, transformers, pandas…)
+- plus 669 MB of models in `.models/`
+- on Linux the torch wheels also pull in CUDA libraries
+
+In this design the AI does the actual reading, and the checks use pdfplumber's text layer anyway.
+So the question was whether a reader without models can show the page to the AI well enough. It
+doesn't need to be perfect, only clear enough for the AI.
+
+**The pdfplumber reader** (`pdf_import.page_lines`):
+
+- **Size:** about 36 MB of packages (pdfplumber, pdfminer.six, pypdfium2, Pillow). No models.
+- **What the AI sees:** one line per printed line, with ` | ` between columns. Continuation lines
+  are indented.
+- **Column labels:** each amount in a table is labelled with the column header it's printed under,
+  for example `[Lastschrift] 87.35 | 03.09.26 | [Saldo] 9'762.65`. Plain text would lose that
+  information. Docling's Markdown lost it too on two of the three layouts checked by hand
+  (PostFinance, neo-bank); it kept a proper table for the cantonal bank.
+  - **Headers** are found generically: the nearest line above that has two or more short labels
+    without digits, and lines up with the amounts.
+  - **Matching** an amount to a header: the headers overlap it, or sit within 40 pt of it.
+  - **Pages without a header** use the previous page's.
+- **Amounts inside running text** stay text and get no label, e.g. "Converted 200.00 CHF to
+  212.40 EUR".
+- The prompt describes this format.
+
+**Results.** `qwen3:8b` on an M3 Pro (36 GB), temperature 0, fixed seed. One run per reader over
+the 7 synthetic statements (54 rows):
+
+| | Docling | pdfplumber |
+|---|---|---|
+| Statements read perfectly* | 5/7 | 5/7 |
+| Balance check ✅ | 5/7 | 6/7 |
+| Rows right | 49/54 | 50/54 |
+| Reading the PDF, s/page | 1.33 (4.6 for the first file) | 0.02 |
+| AI, s/page | 29.2 | 28.6 |
+| Prompt tokens/page | 812 | 898 (+11%, the labels) |
+| Start-up (imports + models) | 5.5 s | 0.2 s |
+| Peak memory of the process | 940 MB | 64 MB |
+| Packages + models on disk | 1.2 GB + 669 MB | 36 MB |
+| Offline test suite | 68 s | 6 s |
+
+\* every row right, nothing extra, and confirmed by the statement's own balances
+
+| Statement | Docling | pdfplumber |
+|---|---|---|
+| PostFinance (DE) | 14/14 ✅ | 14/14 ✅ |
+| PostFinance (EN, real layout) | 5/5 ✅ | 5/5 ✅ |
+| Swisscard | 3/8 ⚠️ | 6/8 ⚠️ |
+| Wise (2 currencies) | 6/6 ✅ | 4/6 ✅ (2 dates wrong) |
+| UNSEEN neo-bank | 8/8 ✅ | 8/8 ✅ |
+| UNSEEN cantonal bank | 7/7 ✅ | 7/7 ✅ |
+| UNSEEN credit card | 6/6, balances not confirmed | 6/6 ✅ |
+
+**What the misses were:**
+
+- **Swisscard fails with both readers, for the same reason.** The card prints purchases as positive
+  and the payment and refund as negative, and the model gets the direction wrong. The prompt
+  mentions CR/credit but not a minus sign. That's a prompt fix, not a reader fix.
+- **Wise with pdfplumber.** Wise prints each date on the line below its transaction, and the model
+  used the previous date for two EUR rows. Amounts and balances were right, so the balance check
+  still passed.
+
+**Tried and dropped.** An empty line wherever the page leaves extra vertical space, to keep Wise's
+dates with their rows. It made things worse: 4/7 statements and 45/54 rows, with PostFinance (EN)
+dropping to 0/5. It was reverted.
+
+**Caveats:**
+
+- **Small sample.** One run per reader on 7 synthetic statements, so one statement either way is
+  noise. A small change in the page text flipped PostFinance (EN) from 5/5 to 0/5.
+- **Not fully unseen.** The column-matching rule was adjusted after looking at the "unseen"
+  credit-card layout, whose headers are left-aligned over right-aligned amounts. For this reader,
+  the three unseen layouts are therefore not fully unseen.
+- **Real statements are the honest test.**
+
+**Decision.** pdfplumber replaced Docling. Accuracy was the same on this set, it uses about 15×
+less memory, needs no models, and saves about 1.8 GB of install. Docling was removed from the
+dependencies.
+
+**Final check with the shipped reader** (`uv run pytest -m live -s`, after Docling was removed):
+
+- **Overall:** 5/7 statements read perfectly, 49/54 rows right. That's the same as Docling.
+- **Perfect:** PostFinance (DE and EN), the three unseen layouts.
+- **Swisscard:** 6/8 ⚠️, the sign problem above.
+- **Wise:** 3/6 ⚠️, with 2 rows that don't follow the running balance. The checks flag it, so it
+  shows as ⚠️ in the app instead of being saved silently.
+
+**Next, if needed:** a prompt line saying that on credit cards a minus sign means money in (helps
+Swisscard), and a look at Wise's below-the-row dates. Both can be measured with the same live test.
 
 ## Goal
 

@@ -21,7 +21,7 @@ jobs:
         run: uv sync --frozen
       - name: Type check (pyright, strict for app/)
         run: uv run pyright
-      - name: Tests (Docling for real, simulated AI; API & security; no-network)
+      - name: Tests (statement reader for real, simulated AI; API & security; no-network)
         run: uv run pytest
       - name: License check (no GPL/AGPL/SSPL dependencies)
         run: uv run pip-licenses --from=mixed --partial-match --fail-on="GPL;AGPL;SSPL;Commons Clause"

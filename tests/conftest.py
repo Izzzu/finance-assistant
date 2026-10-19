@@ -60,22 +60,13 @@ def fake_ecb(monkeypatch):
     return original
 
 
-# ---------------------------------------------------------------- statement reader: real Docling, simulated AI
-
-@pytest.fixture(scope="session", autouse=True)
-def docling_models():
-    """Docling's models (downloaded once into .models/); tests then run Docling offline."""
-    import os
-    import pdf_import
-    pdf_import.ensure_models()
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
+# ---------------------------------------------------------------- statement reader: real pdfplumber, simulated AI
 
 class FakeParserAI:
     """Stands in for the local AI in pdf_import: answers each page with the JSON the real model should give.
 
     The 'right answer' comes from the former rule-based reader (tests/reference_rules.py), which reads
-    the synthetic statements exactly. Docling and all checks still run for real.
+    the synthetic statements exactly. The page reader and all checks still run for real.
     """
 
     def __init__(self):

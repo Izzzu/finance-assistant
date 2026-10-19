@@ -5,15 +5,13 @@
     uv run start.py --port 9000 --no-browser
     uv run start.py --read statement.pdf [--redact]   # test the statement reader on one PDF/CSV
 
-`uv run` installs the right Python and the locked dependencies (uv.lock) by itself. The first start
-also downloads Docling's document models once; after that everything runs offline. The server only
-listens on 127.0.0.1 (this computer).
+`uv run` installs the right Python and the locked dependencies (uv.lock) by itself; after that everything
+runs offline. The server only listens on 127.0.0.1 (this computer).
 """
 from __future__ import annotations
 
 import argparse
 import logging
-import os
 import shutil
 import subprocess
 import sys
@@ -63,9 +61,6 @@ def main() -> None:
         return reexec_with_uv()
 
     sys.path.insert(0, str(APP))
-    import pdf_import
-    pdf_import.ensure_models()  # one-time download; afterwards Docling runs offline
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")
     if a.read:
         import read_pdf
         return sys.exit(read_pdf.run(str(Path(a.read).expanduser().resolve()), a.redact))

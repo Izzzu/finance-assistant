@@ -5,7 +5,7 @@ This document shows how Local Accountant is put together.
 **Guiding rule:** your statements and transactions never leave the machine (or your own
 server). While the app runs, the only outgoing internet request is a download of the public
 ECB exchange-rate file, which contains no personal data. (On first run, setup also downloads
-the dependencies and Docling's models once.)
+the dependencies once.)
 
 ## 1. Components
 
@@ -19,7 +19,7 @@ flowchart LR
             direction TB
             API["server.py<br/>JSON API + security checks<br/>(Host check, custom header)"]
             JOB["pipeline.py<br/>background scan job"]
-            PDF["pdf_import.py<br/>Docling → local AI → JSON<br/>generic checks"]
+            PDF["pdf_import.py<br/>pdfplumber → local AI → JSON<br/>generic checks"]
             CSV["importer.py<br/>CSV + shared date/amount parsing"]
             CAT["categorizer.py<br/>normalize → rules → transfers → LLM → To review"]
             REP["reports.py<br/>monthly · yearly · all time<br/>notes · Q&A · CSV export"]
@@ -28,7 +28,6 @@ flowchart LR
         end
 
         DB[("SQLite<br/>data/finance.db<br/>owner-only permissions")]
-        MOD[(".models/<br/>Docling models<br/>used offline")]
         OLL["Ollama<br/>qwen3:8b<br/>127.0.0.1:11434"]
     end
 
@@ -37,7 +36,6 @@ flowchart LR
     UI <-- "HTTP on 127.0.0.1:8765" --> API
     API --> JOB & REP & CAT
     JOB --> PDF & CSV & FX & CAT
-    PDF --> MOD
     PDF -- "one request per page" --> LLMC
     CAT --> LLMC
     REP --> LLMC
@@ -54,7 +52,7 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `server.py` | Serves the UI and the JSON API. Security checks: validates the `Host` header (blocks DNS rebinding), requires a custom header on writes (blocks cross-site requests), and sets a strict Content-Security-Policy. `start.py` binds it to 127.0.0.1. Login for server mode is planned, not built. |
-| `pdf_import.py` | Any bank, no per-bank rules. **Docling** turns each page into Markdown (layout and tables, from the PDF's own text layer, with models stored locally in `.models/`). The **local AI** turns each page into JSON transactions. **Generic checks** follow: every amount must be printed in the PDF (otherwise the row is dropped), made-up balances are removed, and opening + movements = closing or the running balances must follow row by row. Scanned PDFs without a text layer are rejected (no OCR yet). |
+| `pdf_import.py` | Any bank, no per-bank rules. **pdfplumber** turns each page's own text layer into lines of text, with each amount in a table labelled by its column header (`[Money out] 87.35`). No models are needed for this. The **local AI** turns each page into JSON transactions. **Generic checks** follow: every amount must be printed in the PDF (otherwise the row is dropped), made-up balances are removed, and opening + movements = closing or the running balances must follow row by row. Scanned PDFs without a text layer are rejected (no OCR yet). |
 | `importer.py` | Imports CSV files (auto-detects encoding, delimiter, header and columns). Also holds the date and amount parsing shared with the PDF importer, e.g. `1'234.50` and `1 234,56`. |
 | `pipeline.py` | The background scan job. Each file goes through: parse → save (deduplicated) → convert to CHF → categorize. The UI polls it for per-file progress. Also re-runs a file's balance check after you correct a row. |
 | `categorizer.py` | Categorizes transactions: your rules (including ~40 starter Swiss merchants) first, then transfer pairing, then the local LLM. The LLM is asked twice ("double-check"); if its answers disagree, or confidence is below the threshold, the item goes To review. Remembering a rule never overwrites your manual choices. |
@@ -75,7 +73,6 @@ Folders in the project:
 | `sample/` | Synthetic statement PDFs (made-up data): PostFinance-, Swisscard- and Wise-style, plus three "unseen" layouts |
 | `docs/` | This file, [EVAL.md](EVAL.md), [pdf-extraction-options.md](pdf-extraction-options.md) |
 | `data/` | Your database and the cached ECB file. Created on first run; never commit it. |
-| `.models/` | Docling's models, downloaded once |
 
 ## 2. Scan flow (Upload → Scan → Report)
 
@@ -98,9 +95,9 @@ sequenceDiagram
     API-->>UI: job id
     loop each file
         J->>P: parse_pdf(bytes)
-        P->>P: Docling: each page → Markdown (text layer, local models)
+        P->>P: pdfplumber: each page → text lines, amounts labelled by column
         loop each page
-            P->>L: page Markdown → JSON rows + opening/closing balance
+            P->>L: page text → JSON rows + opening/closing balance
             L-->>P: rows
         end
         P->>P: drop rows whose amount isn't printed in the PDF

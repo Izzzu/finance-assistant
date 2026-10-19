@@ -25,7 +25,7 @@ def _scan(client):
     files = [("files", (n, fn()[0], "application/pdf")) for n, fn in
              [("pf.pdf", statements.postfinance), ("sc.pdf", statements.swisscard), ("w.pdf", statements.wise)]]
     jid = client.post("/api/scan", files=files, headers=H).json()["job_id"]
-    for _ in range(1200):  # up to 60 s: Docling reads the PDFs
+    for _ in range(1200):  # up to 60 s
         j = client.get("/api/jobs/" + jid).json()
         if j["done"]:
             return j
@@ -130,7 +130,7 @@ def test_no_data_leaves_the_machine(client, fake_ecb, monkeypatch):
 
 def _scan_files(client, files):
     jid = client.post("/api/scan", files=files, headers=H).json()["job_id"]
-    for _ in range(1200):  # up to 60 s: Docling reads the PDFs
+    for _ in range(1200):  # up to 60 s
         j = client.get("/api/jobs/" + jid).json()
         if j["done"]:
             return j
@@ -229,7 +229,7 @@ def test_postfinance_csv_scan_is_balance_checked(client):
 
 
 TECHNICAL = re.compile(
-    r"docling|\bllm\b|json|https?://|127\.0\.0\.1|localhost|qwen|traceback|exception|errno|urlopen|markdown", re.I)
+    r"pdfplumber|\bllm\b|json|https?://|127\.0\.0\.1|localhost|qwen|traceback|exception|errno|urlopen|markdown", re.I)
 
 
 def test_no_technical_details_reach_the_ui(client, monkeypatch, fake_parser):

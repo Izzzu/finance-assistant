@@ -6,7 +6,7 @@ How Local Accountant is tested, and how accurate the local AI is.
 
 ```bash
 uv run pyright              # type check: strict for app/ and start.py, standard for tests/
-uv run pytest               # automated tests (Docling for real, simulated AI)
+uv run pytest               # automated tests (statement reader for real, simulated AI)
 uv run pytest -m live -s    # also asks your real local AI to read all synthetic statements
 ```
 
@@ -16,7 +16,7 @@ pyright runs in strict mode on the app, and CI fails on any type error.
 
 The automated tests cover:
 - parsing (Swiss amount and date formats)
-- the statement reader: Docling runs for real, and a simulated AI gives the correct JSON or
+- the statement reader: pdfplumber runs for real, and a simulated AI gives the correct JSON or
   makes typical mistakes on purpose (invented rows, made-up balances, merged rows, a failing page).
   The checks must catch every one of them.
 - categorizer with a simulated AI (rules, transfers, double-check, Ollama offline,

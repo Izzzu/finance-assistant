@@ -4,8 +4,8 @@
     python3 start.py --read statement.pdf --redact   # names, merchants and amounts masked, to share
     python3 start.py --read export.csv               # which columns were recognized, rows read
 
-Nothing is saved and nothing is sent anywhere. For PDFs it prints Docling's Markdown and the local
-AI's raw JSON for every page, then the checks and the extracted transactions.
+Nothing is saved and nothing is sent anywhere. For PDFs it prints the page text the local AI is shown and
+the AI's raw JSON for every page, then the checks and the extracted transactions.
 """
 from __future__ import annotations
 
@@ -109,9 +109,9 @@ def run(path: str, redact_mode: bool = False, out: TextIO = sys.stdout, settings
     p("parser model: %s" % (settings.get("parser_model") or pdf_import.DEFAULT_PARSER_MODEL))
     for t in trace:
         p("=" * 100)
-        p("PAGE %d - what Docling read (Markdown)" % t["page"])
+        p("PAGE %d - what the AI was shown" % t["page"])
         p("-" * 100)
-        p(show(t["markdown"]))
+        p(show(t["content"]))
         p("-" * 100)
         p("PAGE %d - the local AI's answer (raw JSON)" % t["page"])
         p("-" * 100)

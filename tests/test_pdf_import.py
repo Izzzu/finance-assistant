@@ -1,4 +1,4 @@
-"""Statement reader: Docling (real) -> AI (simulated, see conftest.FakeParserAI) -> generic checks (real)."""
+"""Statement reader: pdfplumber (real) -> AI (simulated, see conftest.FakeParserAI) -> generic checks (real)."""
 import io
 import json
 
@@ -7,6 +7,7 @@ import pytest
 import llm
 import pdf_import
 import statements
+import unseen_layouts
 
 S = {"llm_url": "http://127.0.0.1:11434", "llm_model": "qwen3:8b", "parser_model": "qwen3:8b"}
 
@@ -20,11 +21,28 @@ def _check(fn, bank):
     return r
 
 
-def test_docling_reads_the_statement():
-    pages = pdf_import.read_pages(statements.postfinance()[0])
-    assert len(pages) == 1
-    assert "7'450.00" in pages[0].markdown and "MIGROS" in pages[0].markdown
-    assert "7'450.00" in pages[0].text  # the PDF's own text layer, used to verify amounts
+def test_reader_labels_amounts_with_their_column():
+    page = pdf_import.read_pages(statements.postfinance()[0])[0]
+    assert "7'450.00" in page.text  # the PDF's own text layer, used to verify amounts
+    assert "| [Gutschrift] 7'450.00 | 01.09.26 | [Saldo] 11'950.00" in page.content
+    assert "| [Lastschrift] 2'100.00 |" in page.content
+    assert "\n    MIGROS M ZUERICH\n" in page.content  # continuation lines are indented
+    neo = pdf_import.read_pages(unseen_layouts.neobank()[0])[0].content
+    assert "| [Money out] CHF 87.35 | [Balance] CHF 1,112.65" in neo
+    assert "| [Money in] CHF 7,450.00 | [Balance] CHF 8,562.65" in neo
+    assert "Opening balance | CHF 1,200.00" in neo  # the summary above the table isn't labelled
+    card = pdf_import.read_pages(unseen_layouts.creditcard()[0])[0].content
+    assert "| [Original] EUR 45.00 | [CHF] 42.35" in card and "| [CHF] 900.00 CR" in card
+
+
+def test_reader_keeps_amounts_in_running_text_as_text():
+    page = pdf_import.read_pages(statements.wise()[0])[0].content
+    assert "Converted 200.00 CHF to 212.40 EUR | [Outgoing] -200.00 | [Balance] 420.00" in page
+
+
+def test_reader_keeps_spaced_thousands_as_one_amount():
+    page = pdf_import.read_pages(statements.postfinance_en_daily()[0])[0]
+    assert "[Credit] 7 450.00" in page.content and "[Balance] 15 086.76" in page.content
 
 
 @pytest.mark.parametrize("fn,bank", [(statements.postfinance, "PostFinance"), (statements.swisscard, "Swisscard"),
@@ -122,7 +140,7 @@ def test_reader_report_and_redaction(tmp_path):
     full, red = io.StringIO(), io.StringIO()
     read_pdf.run(str(f), redact_mode=False, out=full, settings=S)
     read_pdf.run(str(f), redact_mode=True, out=red, settings=S)
-    assert "what Docling read" in full.getvalue() and "raw JSON" in full.getvalue()
+    assert "what the AI was shown" in full.getvalue() and "raw JSON" in full.getvalue()
     assert "MIGROS" in full.getvalue() and "7450" in full.getvalue().replace("'", "")
     text = red.getvalue()
     for secret in ["MIGROS", "ACME", "ANNA", "7'450", "7450", "6789", "4'500"]:

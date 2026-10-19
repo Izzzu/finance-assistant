@@ -17,7 +17,7 @@ yearly reports of where your money went. An AI that runs **on your own computer*
 ## Run it locally
 
 You need [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com), plus about
-6 GB of free RAM and 2 GB of disk. Pull the default model once:
+6 GB of free RAM and 6 GB of disk, almost all of it for the AI model. Pull the default model once:
 
 ```bash
 ollama pull qwen3:8b
@@ -29,8 +29,8 @@ Then start the app:
 uv run start.py
 ```
 
-The first run installs the dependencies and downloads Docling's document models (about
-200 MB). The app then opens at <http://127.0.0.1:8765>.
+The first run installs the dependencies (about 115 MB). The app then opens at
+<http://127.0.0.1:8765>.
 
 ## How to use it
 
@@ -60,7 +60,6 @@ Environment variables (optional):
 | Variable | Default | Notes |
 |---|---|---|
 | `FINANCE_DATA_DIR` | `./data` | Where the database and the cached ECB file live |
-| `LOCAL_ACCOUNTANT_MODELS` | `./.models` | Where Docling's models are stored |
 | `LOCAL_ACCOUNTANT_LLM_HOSTS` | (empty) | Comma-separated extra LLM hosts for server mode, e.g. `ollama`. Only private IPs or single-label names are accepted. |
 | `LOCAL_ACCOUNTANT_ALLOWED_HOSTS` | (empty) | Comma-separated extra `Host` header values the web server accepts (server mode) |
 

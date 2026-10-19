@@ -10,8 +10,6 @@ dependencies = [
     "uvicorn",
     "python-multipart",
     "pdfplumber",
-    # PDF layout/table understanding, runs locally (MIT). Pinned: the newest release isn't on every mirror yet.
-    "docling==2.137.0",
 ]
 
 [dependency-groups]
