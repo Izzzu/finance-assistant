@@ -51,7 +51,8 @@ flowchart LR
 
 | Module | Responsibility |
 |---|---|
-| `server.py` | Serves the UI and the JSON API. Security checks: validates the `Host` header (blocks DNS rebinding), requires a custom header on writes (blocks cross-site requests), and sets a strict Content-Security-Policy. `start.py` binds it to 127.0.0.1. Login for server mode is planned, not built. |
+| `server.py` | Serves the UI and the JSON API. Security checks: validates the `Host` header (blocks DNS rebinding), requires a custom header on writes (blocks cross-site requests), and sets a strict Content-Security-Policy. `start.py` binds it to 127.0.0.1. In server mode it sits behind Easy Auth: every `/api` request needs the signed-in user's ID (`X-MS-CLIENT-PRINCIPAL-ID`) and works on that user's database only; `/api/status` never calls the AI, so page loads don't wake it. |
+| `storage.py` | Server mode only. A container's disk doesn't survive restarts, so each user database is downloaded from Blob Storage at start and saved back (whole file, versioned) shortly after each change. A lease on a lock blob keeps it to one writing replica. |
 | `pdf_import.py` | Any bank, no per-bank rules. **pdfplumber** turns each page's own text layer into lines of text, with each amount in a table labelled by its column header (`[Money out] 87.35`). No models are needed for this. The **local AI** turns each page into JSON transactions. **Generic checks** follow: every amount must be printed in the PDF (otherwise the row is dropped), made-up balances are removed, and opening + movements = closing or the running balances must follow row by row. Scanned PDFs without a text layer are rejected (no OCR yet). |
 | `importer.py` | Imports CSV files (auto-detects encoding, delimiter, header and columns). Also holds the date and amount parsing shared with the PDF importer, e.g. `1'234.50` and `1 234,56`. |
 | `pipeline.py` | The background scan job. Each file goes through: parse → save (deduplicated) → convert to CHF → categorize. The UI polls it for per-file progress. Also re-runs a file's balance check after you correct a row. |
@@ -239,7 +240,17 @@ flowchart LR
         APP --- OL[Ollama]
     end
     OtherSites["Other websites<br/>in your browser"] -. "blocked: Host check +<br/>custom header + no CORS" .-x APP
-    LAN["Other devices<br/>on the network"] -. "blocked: bound to 127.0.0.1<br/>(planned server mode: login + HTTPS)" .-x APP
+    LAN["Other devices<br/>on the network"] -. "blocked: bound to 127.0.0.1<br/>(server mode: Easy Auth + HTTPS + IP allow-list)" .-x APP
     APP -- "public rate file only" --> ECB2["ECB"]
     APP -. "refused: non-local LLM URL" .-x Cloud["Cloud LLM APIs"]
 ```
+
+In server mode there's one more boundary: **between users**.
+
+- **Identity:** each `/api` request carries the signed-in user's ID from Easy Auth, and the app opens
+  only that user's database file (`users/<id>/finance.db`).
+- **Paths:** they're built from that ID alone, never from anything else in the request.
+- **Scan jobs** are visible only to whoever started them.
+- **Shared parts:** the AI (stateless per request) and the public exchange-rate file. Nothing
+  financial is shared.
+- **Tests:** `tests/test_server_mode.py` checks this on every route.

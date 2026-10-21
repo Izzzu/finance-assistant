@@ -71,6 +71,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ai-status { margin-left: auto; font-size: 12px; color: var(--muted); padding: 4px 10px; border-radius: 999px; background: var(--surface-2); }
 .ai-status.ok span::before { content: "● "; color: var(--good); }
 .ai-status.bad span::before { content: "● "; color: var(--bad); }
+.account { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.account a { color: var(--accent); margin-left: 8px; }
 
 main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 80px; }
 

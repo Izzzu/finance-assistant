@@ -5,6 +5,10 @@ Security (see docs/ARCHITECTURE.md §5):
 - every non-GET /api call needs the X-Local-Accountant header; browsers can't add custom headers
   cross-site without a CORS preflight, which this server never approves
 - strict Content-Security-Policy: the page can only load and talk to itself
+
+Server mode (LOCAL_ACCOUNTANT_MODE=server) runs behind Easy Auth, which signs people in and sends
+their Entra object ID in X-MS-CLIENT-PRINCIPAL-ID. Each /api request then works on that user's own
+database only (db.user_db_path). Local mode never reads that header.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import os
 import sqlite3
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import List, Optional
 
@@ -22,6 +27,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 import categorizer
 import db
@@ -29,6 +35,7 @@ import fx
 import llm
 import pipeline
 import reports
+import storage
 from domain import JSON, Category, TxnSnapshot, UndoToken
 from textutil import merchant_key, normalize
 
@@ -37,11 +44,26 @@ MAX_FILE = 25 * 1024 * 1024
 MAX_FILES = 40
 CSRF_HEADER = "x-local-accountant"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+PRINCIPAL_ID = "x-ms-client-principal-id"      # set by Easy Auth; outside requests can't set it
+PRINCIPAL_NAME = "x-ms-client-principal-name"
+MB = 1024 * 1024
+
+# Server mode: who is asking, and their database. Local mode: "local" and the local database.
+_user: ContextVar[str] = ContextVar("user", default="local")
+_user_name: ContextVar[str] = ContextVar("user_name", default="")
+_user_db: ContextVar[Path | None] = ContextVar("user_db", default=None)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
-    db.init()
-    yield
+    if db.server_mode():
+        storage.start()  # takes the single-writer lease and loads the user databases in the background
+    else:
+        db.init()
+    try:
+        yield
+    finally:
+        storage.stop()   # saves what's pending and releases the lease
 
 
 log = logging.getLogger("local_accountant.server")
@@ -58,12 +80,29 @@ def _allowed_hosts() -> set[str]:
 async def security(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     host = (request.headers.get("host") or "").lower()
     hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-    if hostname not in _allowed_hosts():
+    if hostname not in _allowed_hosts() and request.url.path != "/healthz":  # platform probes use other hosts
         return PlainTextResponse("Forbidden host", status_code=403)
     if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD"):
         if request.headers.get(CSRF_HEADER) != "1":
             return PlainTextResponse("Missing request header", status_code=403)
-    resp = await call_next(request)
+    tokens = None
+    if db.server_mode() and request.url.path.startswith("/api/"):
+        try:
+            path = db.user_db_path(request.headers.get(PRINCIPAL_ID) or "")
+        except PermissionError:
+            return JSONResponse({"detail": "Please sign in."}, status_code=401)
+        if not storage.ready():
+            return JSONResponse({"detail": "The app is starting. Please try again in a moment."}, status_code=503)
+        await run_in_threadpool(db.ensure, path)
+        tokens = (_user.set(path.parent.name), _user_name.set(request.headers.get(PRINCIPAL_NAME) or ""),
+                  _user_db.set(path))
+    try:
+        resp = await call_next(request)
+    finally:
+        if tokens:
+            _user.reset(tokens[0])
+            _user_name.reset(tokens[1])
+            _user_db.reset(tokens[2])
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -74,7 +113,16 @@ async def security(request: Request, call_next: Callable[[Request], Awaitable[Re
 
 
 def conn() -> AbstractContextManager[sqlite3.Connection]:
-    return db.db()
+    """The signed-in user's database (server mode) or the local one. Server mode never falls back."""
+    path = _user_db.get()
+    if path is None and db.server_mode():
+        raise HTTPException(401, "Please sign in.")
+    return db.db(path)
+
+
+def _max_scan_bytes() -> int:
+    default = 200 if db.server_mode() else MAX_FILES * MAX_FILE // MB
+    return int(os.environ.get("LOCAL_ACCOUNTANT_MAX_SCAN_MB") or default) * MB
 
 
 # ---------------------------------------------------------------- status & scan
@@ -87,40 +135,52 @@ def status() -> JSON:
         n = c.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
         months = reports.months(c)
         accounts = reports.accounts(c)
-    try:
-        models = llm.list_models(s["llm_url"])
-        missing = [m for m in {s["llm_model"], s.get("parser_model") or s["llm_model"]} if m not in models]
-        llm_ok = not missing
-        llm_msg = None if llm_ok else "The AI chosen in Settings isn't available on this computer."
-        if missing:
-            log.warning("models not installed in Ollama: %s (ollama pull %s)", ", ".join(missing), missing[0])
-    except llm.LLMError as e:
-        log.warning("%s", e)
-        models, llm_ok, llm_msg = [], False, e.user_message
+    models: list[str]
+    if db.server_mode():
+        # The AI scales to zero when idle and starts when needed. Asking it here would wake it on every page load.
+        models, llm_ok, llm_msg = sorted({s["llm_model"], s.get("parser_model") or s["llm_model"]}), True, None
+    else:
+        try:
+            models = llm.list_models(s["llm_url"])
+            missing = [m for m in {s["llm_model"], s.get("parser_model") or s["llm_model"]} if m not in models]
+            llm_ok = not missing
+            llm_msg = None if llm_ok else "The AI chosen in Settings isn't available on this computer."
+            if missing:
+                log.warning("models not installed in Ollama: %s (ollama pull %s)", ", ".join(missing), missing[0])
+        except llm.LLMError as e:
+            log.warning("%s", e)
+            models, llm_ok, llm_msg = [], False, e.user_message
     return {"llm_ok": llm_ok, "llm_message": llm_msg, "models": models, "model": s["llm_model"],
             "currency": s["currency"], "to_review": review, "transactions": n, "months": months,
-            "accounts": accounts}
+            "accounts": accounts, "server_mode": db.server_mode(), "user": _user_name.get() or None}
 
 
 @app.post("/api/scan")
 async def scan(files: List[UploadFile] = File(...)) -> JSON:
     if len(files) > MAX_FILES:
         raise HTTPException(400, "Too many files (max %d)" % MAX_FILES)
+    if pipeline.busy(_user.get()):
+        raise HTTPException(409, "A scan is already running. Please wait until it has finished.")
     payload: list[tuple[str, bytes]] = []
+    total, limit = 0, _max_scan_bytes()
     for f in files:
         data = await f.read(MAX_FILE + 1)
         if len(data) > MAX_FILE:
             raise HTTPException(400, "%s is larger than 25 MB" % f.filename)
+        total += len(data)
+        if total > limit:
+            raise HTTPException(400, "That's too much at once (at most %d MB per scan). Please scan fewer files "
+                                     "at a time." % (limit // MB))
         name = os.path.basename(f.filename or "statement")
         if not (data[:5] == b"%PDF-" or name.lower().endswith((".csv", ".txt"))):
             raise HTTPException(400, "%s is not a PDF or CSV file" % name)
         payload.append((name, data))
-    return {"job_id": pipeline.start(payload)}
+    return {"job_id": pipeline.start(payload, _user.get(), _user_db.get())}
 
 
 @app.get("/api/jobs/{job_id}")
 def job(job_id: str) -> pipeline.Job:
-    j = pipeline.JOBS.get(job_id)
+    j = pipeline.get(job_id, _user.get())
     if not j:
         raise HTTPException(404, "Unknown job")
     return j
@@ -129,9 +189,11 @@ def job(job_id: str) -> pipeline.Job:
 @app.post("/api/recategorize")
 def recategorize() -> JSON:
     """Re-run AI categorization for items still To review (e.g. after Ollama was offline)."""
+    if pipeline.busy(_user.get()):
+        raise HTTPException(409, "A scan is already running. Please wait until it has finished.")
     with conn() as c:
         c.execute("UPDATE transactions SET status='new' WHERE status='review' AND suggestion_id IS NULL")
-    return {"job_id": pipeline.start([])}
+    return {"job_id": pipeline.start([], _user.get(), _user_db.get())}
 
 
 # ---------------------------------------------------------------- reports
@@ -160,10 +222,15 @@ def review(period: Optional[str] = None, account: Optional[str] = None) -> list[
         return reports.review_groups(c, period, account)
 
 
-@app.get("/api/search")
-def search(q: str) -> list[JSON]:
+class SearchIn(BaseModel):
+    q: str
+
+
+@app.post("/api/search")
+def search(body: SearchIn) -> list[JSON]:
+    """POST, so search text (merchants, amounts) never ends up in URLs or access logs."""
     with conn() as c:
-        return reports.search(c, q)
+        return reports.search(c, body.q[:200])
 
 
 class NotesIn(BaseModel):
@@ -176,6 +243,8 @@ def notes(body: NotesIn) -> JSON:
     with conn() as c:
         s = db.get_settings(c)
         try:
+            if db.server_mode():
+                llm.wake(s)  # if the AI is asleep: start it and ask the user to try again shortly
             return {"text": reports.notes(c, s, body.month, body.account)}
         except llm.LLMError as e:
             log.warning("notes: %s", e)
@@ -192,6 +261,8 @@ def ask(body: AskIn) -> JSON:
     with conn() as c:
         s = db.get_settings(c)
         try:
+            if db.server_mode():
+                llm.wake(s)
             return {"text": reports.ask(c, s, body.question[:500], body.account)}
         except llm.LLMError as e:
             log.warning("ask: %s", e)
@@ -466,6 +537,8 @@ class SettingsIn(BaseModel):
 
 @app.post("/api/settings")
 def save_settings(body: SettingsIn) -> JSON:
+    if db.server_mode() and any(v is not None for v in (body.llm_url, body.llm_model, body.parser_model)):
+        raise HTTPException(400, "The AI is set up by the server and can't be changed here.")
     upd: dict[str, str] = {}
     if body.llm_url is not None:
         try:
@@ -492,6 +565,40 @@ def save_settings(body: SettingsIn) -> JSON:
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (k, v))
         if "fx_manual" in upd or "fx_download" in upd:
             fx.convert(c, db.get_settings(c))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- your account and data
+
+@app.get("/api/account/database")
+def download_database() -> Response:
+    """Your whole database as one SQLite file, e.g. to keep a copy of your own."""
+    data = db.snapshot(_user_db.get() or db.db_path())
+    return Response(data, media_type="application/vnd.sqlite3",
+                    headers={"Content-Disposition": "attachment; filename=finance.db"})
+
+
+class DeleteIn(BaseModel):
+    confirm: str
+
+
+@app.post("/api/account/delete")
+def delete_my_data(body: DeleteIn) -> JSON:
+    """Server mode: delete your database here and in Blob Storage (older versions are purged by soft delete)."""
+    sync, path = storage.current(), _user_db.get()
+    if not db.server_mode() or not sync or not path:
+        raise HTTPException(400, "This is only available in the hosted app.")
+    if body.confirm != "DELETE":
+        raise HTTPException(400, "Please type DELETE to confirm.")
+    if pipeline.busy(_user.get()):
+        raise HTTPException(409, "A scan is running. Please wait until it has finished.")
+    sync.delete(path)
+    return {"ok": True}
+
+
+@app.get("/healthz")
+def healthz() -> JSON:
+    """For the platform's probes: the process is up. No data, no sign-in."""
     return {"ok": True}
 
 

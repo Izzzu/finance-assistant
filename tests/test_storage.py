@@ -1,0 +1,138 @@
+"""Server mode storage: per-user databases saved to Blob Storage, one writing replica at a time.
+
+Runs against FolderStore (a folder that behaves like a Blob container). The same tests run against
+Azurite, the local Blob emulator, when AZURITE_CONNECTION_STRING is set (docker compose up azurite).
+"""
+import os
+import sqlite3
+import time
+
+import pytest
+
+import db
+import llm
+import storage
+
+A = "11111111-1111-4111-8111-111111111111"
+
+
+def _wait(cond, seconds=5.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture(params=["folder", "azurite"])
+def store(request, tmp_path, monkeypatch):
+    monkeypatch.setenv("FINANCE_DATA_DIR", str(tmp_path / "data"))
+    db._ready.clear()
+    if request.param == "folder":
+        yield storage.FolderStore(tmp_path / "blobs")
+        return
+    conn = os.environ.get("AZURITE_CONNECTION_STRING")
+    if not conn:
+        pytest.skip("set AZURITE_CONNECTION_STRING to run against Azurite")
+    from azure.storage.blob import ContainerClient
+    c = ContainerClient.from_connection_string(conn, "test-%d" % time.time_ns())
+    c.create_container()
+    yield storage.AzureStore(c)
+    c.delete_container()
+
+
+@pytest.fixture
+def sync(store):
+    s = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)
+    s.start()
+    assert _wait(s.ready.is_set)
+    yield s
+    s.stop()
+
+
+def test_a_change_is_saved_soon(sync, store, monkeypatch):
+    monkeypatch.setattr(storage, "_sync", sync)
+    path = db.ensure(db.user_db_path(A))  # a new user's database is created (and changed)
+    assert _wait(lambda: "users/%s/finance.db" % A in store.names("users/"))
+    saved = store.get("users/%s/finance.db" % A)
+    assert saved.startswith(b"SQLite format 3")
+    with db.db(path) as c:
+        c.execute("INSERT INTO rules(pattern, category_id) VALUES('kafi', 1)")
+    assert _wait(lambda: b"kafi" in store.get("users/%s/finance.db" % A))
+
+
+def test_saved_databases_come_back_on_start(store, tmp_path):
+    src = tmp_path / "old.db"
+    with sqlite3.connect(src) as c:  # an older database without the app's newer columns and rows
+        c.executescript("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);"
+                        "INSERT INTO settings VALUES('currency', 'EUR');")
+    store.put("users/%s/finance.db" % A, src.read_bytes())
+    store.put("users/not-a-user/finance.db", b"ignored")  # only well-formed object IDs become paths
+    s = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)
+    s.start()
+    try:
+        assert _wait(s.ready.is_set)
+        with db.db(db.user_db_path(A)) as c:
+            assert db.get_settings(c)["currency"] == "EUR"                       # the user's data
+            assert c.execute("SELECT COUNT(*) FROM categories").fetchone()[0] > 0  # upgraded on load
+        assert not (db.users_dir() / "not-a-user").exists()
+    finally:
+        s.stop()
+
+
+def test_only_one_replica_writes(sync, store):
+    second = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)
+    second.start()
+    try:
+        time.sleep(0.3)
+        assert not second.ready.is_set()  # e.g. the new revision during a deploy waits for the old one
+        sync.stop()                       # the old replica saves and lets go of the lease
+        assert _wait(second.ready.is_set)
+    finally:
+        second.stop()
+
+
+def test_a_replica_that_loses_the_lease_stops(store, monkeypatch):
+    s = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)  # 15-60 s, as in Blob Storage
+    s.start()
+    try:
+        assert _wait(s.ready.is_set)
+        monkeypatch.setattr(store, "renew", lambda name, lease: False)  # someone else took over
+        assert _wait(lambda: not s.ready.is_set(), seconds=8)            # noticed at the next renewal (5 s)
+    finally:
+        s.stop()
+
+
+def test_delete_removes_the_saved_copy(sync, store, monkeypatch):
+    monkeypatch.setattr(storage, "_sync", sync)
+    path = db.ensure(db.user_db_path(A))
+    assert _wait(lambda: store.names("users/"))
+    sync.delete(path)
+    assert not path.exists() and store.names("users/") == []
+
+
+# ------------------------------------------------------------------ waking an AI that scaled to zero
+
+def test_warm_up_waits_until_the_ai_answers(monkeypatch):
+    tries, posts = [], []
+
+    def models(url):
+        tries.append(url)
+        if len(tries) < 3:
+            raise llm.LLMError("not reachable yet", "unreachable")
+        return ["qwen3:8b"]
+
+    monkeypatch.setattr(llm, "list_models", models)
+    monkeypatch.setattr(llm, "_post", lambda url, path, body, timeout: posts.append((path, body)) or {})
+    llm.warm_up({"llm_url": "http://ollama"}, "qwen3:8b", 60, sleep=lambda s: None)
+    assert len(tries) == 3 and posts == [("/api/generate", {"model": "qwen3:8b", "prompt": "", "keep_alive": "30m"})]
+
+
+def test_warm_up_gives_up_with_a_plain_message(monkeypatch):
+    def down(url):
+        raise llm.LLMError("Local LLM not reachable at http://ollama", "unreachable")
+    monkeypatch.setattr(llm, "list_models", down)
+    with pytest.raises(llm.LLMError) as e:
+        llm.warm_up({"llm_url": "http://ollama"}, "qwen3:8b", 0, sleep=lambda s: None)
+    assert e.value.kind == "starting" and "try again" in e.value.user_message

@@ -85,8 +85,17 @@ async function loadStatus() {
   const ai = $("#aiStatus");
   ai.classList.toggle("ok", S.status.llm_ok);
   ai.classList.toggle("bad", !S.status.llm_ok);
-  ai.querySelector("span").textContent = S.status.llm_ok ? "Local AI ready" : "Local AI not available";
-  ai.title = S.status.llm_ok ? "Your statements are read and categorized on this computer" : (S.status.llm_message || "");
+  if (S.status.server_mode) {
+    ai.querySelector("span").textContent = "AI on demand";
+    ai.title = "Your statements are read by your own AI in your Azure environment. It starts when needed; after a quiet while that takes a few minutes.";
+    const acc = $("#account");
+    acc.replaceChildren(S.status.user ? `Signed in as ${S.status.user}` : "Signed in", h("a", { href: "/.auth/logout" }, "Sign out"));
+    acc.classList.remove("hidden");
+    $("#uploadNote").textContent = "Files are read in your own Azure environment and not stored.";
+  } else {
+    ai.querySelector("span").textContent = S.status.llm_ok ? "Local AI ready" : "Local AI not available";
+    ai.title = S.status.llm_ok ? "Your statements are read and categorized on this computer" : (S.status.llm_message || "");
+  }
   const months = S.status.months;
   if (months.length && (!S.month || !months.includes(S.month))) S.month = months[months.length - 1];
   if (S.month && !S.year) S.year = S.month.slice(0, 4);
@@ -427,7 +436,7 @@ async function renderMonth(body, acc) {
 function notesCard() {
   const out = h("div", { class: "notes muted" }, "A short review of this month, written by the local AI from the totals above.");
   const btn = h("button", { class: "ghost small", onclick: async () => {
-    btn.disabled = true; out.textContent = "Thinking… (runs on this computer, may take ~20 s)";
+    btn.disabled = true; out.textContent = thinking("may take ~20 s");
     try { out.textContent = (await api("/api/notes", { body: { month: S.month, account: S.account || null } })).text; out.classList.remove("muted"); }
     catch (e) { out.textContent = e.message; }
     btn.disabled = false;
@@ -487,7 +496,7 @@ function askCard() {
   const out = h("div", { class: "notes" });
   const go = async () => {
     if (!input.value.trim()) return;
-    out.textContent = "Thinking… (runs on this computer)";
+    out.textContent = thinking();
     try { out.textContent = (await api("/api/ask", { body: { question: input.value, account: S.account || null } })).text; }
     catch (e) { out.textContent = e.message; }
   };
@@ -511,7 +520,7 @@ async function renderAll(body, acc) {
 }
 
 async function renderSearch(body) {
-  const rows = await api(`/api/search?q=${encodeURIComponent(S.q)}`);
+  const rows = await api("/api/search", { body: { q: S.q } });
   body.replaceChildren(card(`Search: “${S.q}” — ${rows.length} result(s)`, rows.length ? h("div", { class: "txns" }, rows.map(txnRow)) : h("p", { class: "muted" }, "Nothing found.")));
 }
 
@@ -569,7 +578,8 @@ async function scan() {
       stage.textContent = `Categorizing with the local AI… ${p.total ? `${p.done}/${p.total} merchants` : ""}`;
       fill.style.width = p.total ? `${(100 * p.done) / p.total}%` : "5%";
     } else {
-      stage.textContent = j.stage === "converting" ? "Converting currencies…" : "Reading statements…";
+      stage.textContent = j.stage === "converting" ? "Converting currencies…"
+        : j.stage === "starting" ? "Starting the AI… (after a quiet while this takes a few minutes)" : "Reading statements…";
       fill.style.width = "3%";
     }
     if (j.done) {
@@ -662,11 +672,14 @@ async function setAI() {
   const fxdl = h("input", { type: "checkbox", checked: s.fx_download === "1" });
   const dbl = h("input", { type: "checkbox", checked: s.double_check !== "0" });
   const manual = h("input", { type: "text", value: Object.entries(JSON.parse(s.fx_manual || "{}")).map(([k, v]) => `${k}=${v}`).join(", "), placeholder: "EUR=0.94, USD=0.80" });
+  const server = S.status.server_mode;
   const save = async () => {
     const fxm = {};
     manual.value.split(",").map((x) => x.trim()).filter(Boolean).forEach((p) => { const [k, v] = p.split("="); if (k && v) fxm[k.trim()] = parseFloat(v); });
+    const body = { confidence_threshold: parseFloat(thr.value), fx_download: fxdl.checked, double_check: dbl.checked, fx_manual: fxm };
+    if (!server) Object.assign(body, { llm_model: model.value, parser_model: parser.value, llm_url: url.value });
     try {
-      await api("/api/settings", { body: { llm_model: model.value, parser_model: parser.value, confidence_threshold: parseFloat(thr.value), llm_url: url.value, fx_download: fxdl.checked, double_check: dbl.checked, fx_manual: fxm } });
+      await api("/api/settings", { body });
       toast("Settings saved"); await refresh();
     } catch (e) { toast(e.message); }
   };
@@ -678,7 +691,8 @@ async function setAI() {
     h("label", {}, "Download ECB exchange rates"), h("label", { class: "toggle" }, fxdl, "Public file, no personal data sent"),
     h("label", {}, "Manual rates (CHF per unit)"), manual,
     h("span", {}), h("div", { class: "hint" }, "Used when ECB rates are off or missing.")),
-    h("details", { class: "advanced" }, h("summary", {}, "Advanced"),
+    server ? h("p", { class: "hint" }, `The AI is set up for everyone by the server: ${s.llm_model}` + (s.parser_model && s.parser_model !== s.llm_model ? ` (statements: ${s.parser_model})` : "") + ".")
+    : h("details", { class: "advanced" }, h("summary", {}, "Advanced"),
       h("div", { class: "form-grid" },
         h("label", {}, "AI for categories & notes"), model,
         h("span", {}), h("div", { class: "hint" }, "The AIs available on this computer."),
@@ -694,7 +708,34 @@ async function pollJob(id) {
   for (;;) { const j = await api(`/api/jobs/${id}`); if (j.done) { await refresh(); return toast("Done"); } await new Promise((r) => setTimeout(r, 1000)); }
 }
 
+function thinking(local = "") {
+  return S.status.server_mode ? "Thinking… (if the AI was asleep, this can take a few minutes)"
+    : `Thinking… (runs on this computer${local ? ", " + local : ""})`;
+}
+
+function dataActions() {
+  const del = async () => {
+    const typed = prompt("This deletes all your transactions, rules and settings in this app. Type DELETE to confirm.");
+    if (typed === null) return;
+    try { await api("/api/account/delete", { body: { confirm: typed } }); toast("Your data was deleted"); S.month = S.year = null; await refresh(); show("upload"); }
+    catch (e) { toast(e.message); }
+  };
+  return h("p", {}, h("a", { class: "link-btn", href: "/api/account/database" }, "Download my database"),
+    S.status.server_mode ? " · " : null, S.status.server_mode ? h("button", { class: "ghost small", onclick: del }, "Delete all my data") : null);
+}
+
 async function setPrivacy() {
+  if (S.status.server_mode) return card("Privacy", [
+    h("p", {}, "🔒 This app runs in your own Azure environment:"),
+    h("ul", {},
+      h("li", {}, "Each person's data is a separate file in your own storage account. In the app, you only ever see your own."),
+      h("li", {}, "It opens only from the home network, and only after you sign in."),
+      h("li", {}, "Uploaded PDFs are read in memory and not kept."),
+      h("li", {}, "Reading statements, categorizing, notes and answers use an AI that runs in your own environment. AIs elsewhere are refused."),
+      h("li", {}, "The only other internet request is the public ECB exchange-rate file (no data about you is sent)."),
+      h("li", {}, "Whoever manages the Azure subscription can open the stored files.")),
+    dataActions(),
+    h("p", { class: "muted" }, "Exchange rates: European Central Bank euro foreign exchange reference rates; CHF cross rates calculated by Local Accountant.")]);
   return card("Privacy", [
     h("p", {}, "🔒 Everything runs on this computer:"),
     h("ul", {},
@@ -703,6 +744,7 @@ async function setPrivacy() {
       h("li", {}, "Reading statements, categorizing, notes and answers use an AI that runs on this computer. AIs elsewhere are refused."),
       h("li", {}, "The only internet request is the public ECB exchange-rate file (no data about you is sent). You can switch it off under AI & currency."),
       h("li", {}, "This page loads nothing from the internet.")),
+    dataActions(),
     h("p", { class: "muted" }, "Tip: turn on full-disk encryption (FileVault / BitLocker) and keep the app folder out of cloud-synced folders."),
     h("p", { class: "muted" }, "Exchange rates: European Central Bank euro foreign exchange reference rates; CHF cross rates calculated by Local Accountant.")]);
 }

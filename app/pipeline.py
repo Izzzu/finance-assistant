@@ -2,6 +2,7 @@
 
 Runs in a background thread; the UI polls the job for per-file progress.
 Uploaded file bytes live only in memory for the duration of the job.
+Each job belongs to whoever started it (server mode: the signed-in user) and works on that user's database.
 """
 from __future__ import annotations
 
@@ -9,17 +10,21 @@ import datetime
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import threading
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from pathlib import Path
 from typing import TypedDict
 
 import categorizer
 import db
 import fx
 import importer
+import llm
 import pdf_import
 from domain import JSON, BalanceCheck, FileStatus, IngestResult, ReadError, ReadResult, Settings, StatementTxn
 from llm import LLMError
@@ -32,7 +37,7 @@ class JobProgress(TypedDict):
 
 class Job(TypedDict):
     id: str
-    stage: str              # queued | converting | categorizing | done
+    stage: str              # queued | starting (waking the AI) | converting | categorizing | done
     done: bool
     error: str | None
     files: list[FileStatus]
@@ -43,6 +48,9 @@ class Job(TypedDict):
 log = logging.getLogger("local_accountant.scan")
 
 JOBS: dict[str, Job] = {}
+_owners: dict[str, str] = {}       # job id -> who started it
+_finished: dict[str, float] = {}   # job id -> when it finished (monotonic), so old jobs can be dropped
+KEEP_FINISHED = 3600
 
 
 def user_message(e: Exception) -> str:
@@ -56,21 +64,51 @@ def user_message(e: Exception) -> str:
 _lock = threading.Lock()  # one scan at a time keeps SQLite writes simple
 
 
-def start(files: list[tuple[str, bytes]]) -> str:
-    """files: list of (filename, bytes). Returns the job id."""
+def start(files: list[tuple[str, bytes]], owner: str = "local", path: Path | None = None) -> str:
+    """files: list of (filename, bytes); path: the owner's database (None = the local one). Returns the job id."""
+    _drop_finished()
     job = Job(id=uuid.uuid4().hex[:12], stage="queued", done=False, error=None,
               files=[FileStatus(name=n, status="waiting") for n, _ in files],
               progress=JobProgress(done=0, total=0), summary=None)
     JOBS[job["id"]] = job
-    threading.Thread(target=_run, args=(job, files), daemon=True).start()
+    _owners[job["id"]] = owner
+    threading.Thread(target=_run, args=(job, files, path), daemon=True).start()
     return job["id"]
 
 
-def _run(job: Job, files: list[tuple[str, bytes]]) -> None:
+def get(job_id: str, owner: str) -> Job | None:
+    """The job, if `owner` started it. Other people's jobs look like unknown ids."""
+    return JOBS.get(job_id) if _owners.get(job_id) == owner else None
+
+
+def busy(owner: str) -> bool:
+    return any(not j["done"] for jid, j in JOBS.items() if _owners.get(jid) == owner)
+
+
+def _drop_finished() -> None:
+    old = [jid for jid, t in _finished.items() if time.monotonic() - t > KEEP_FINISHED]
+    for jid in old:
+        JOBS.pop(jid, None)
+        _owners.pop(jid, None)
+        _finished.pop(jid, None)
+
+
+def _warm_up(job: Job, settings: Settings) -> None:
+    """Server mode: the AI scales to zero when idle. Wake it before the first page instead of failing on it."""
+    if not db.server_mode():
+        return
+    job["stage"] = "starting"
+    seconds = float(os.environ.get("LOCAL_ACCOUNTANT_LLM_WARMUP_SECONDS", "300"))
+    llm.warm_up(settings, settings.get("parser_model") or settings["llm_model"], seconds)
+    job["stage"] = "queued"
+
+
+def _run(job: Job, files: list[tuple[str, bytes]], path: Path | None = None) -> None:
     with _lock:
         try:
-            with db.db() as conn:
+            with db.db(path) as conn:
                 settings = db.get_settings(conn)
+                _warm_up(job, settings)
                 for i, (name, data) in enumerate(files):
                     f = job["files"][i]
                     f["status"] = "reading"
@@ -106,6 +144,7 @@ def _run(job: Job, files: list[tuple[str, bytes]]) -> None:
         finally:
             job["stage"] = "done"
             job["done"] = True
+            _finished[job["id"]] = time.monotonic()
 
 
 def _running_balance_warning(bad: int) -> str:

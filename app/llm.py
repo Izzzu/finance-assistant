@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
+import threading
+import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
 from domain import JSON, Settings
+
+log = logging.getLogger("local_accountant.llm")
 
 # No ProxyHandler entries: never route requests through HTTP(S)_PROXY env settings.
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -21,13 +27,14 @@ class Message(TypedDict, total=False):
     images: list[str]
 
 
-LLMErrorKind = Literal["unreachable", "refused", "cut_off", "invalid"]
+LLMErrorKind = Literal["unreachable", "refused", "cut_off", "invalid", "starting"]
 
 _USER_MESSAGES: dict[LLMErrorKind, str] = {
     "unreachable": "The local AI isn't running. Please start Ollama and try again.",
     "refused": "Only an AI that runs on this computer can be used.",
     "cut_off": "The local AI couldn't finish. Please try again.",
     "invalid": "The local AI gave an answer that couldn't be used. Please try again.",
+    "starting": "The AI is starting up. Please try again in a minute or two.",
 }
 
 
@@ -121,3 +128,48 @@ def chat_json(settings: Settings, messages: list[Message], schema: JSON, timeout
             fallback: JSON = json.loads(m.group(0))
             return fallback
         raise LLMError("Local LLM returned invalid JSON", "invalid")
+
+
+# ------------------------------------------------------------------ server mode: an AI that may be asleep
+
+def warm_up(settings: Settings, model: str, seconds: float, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Wake an AI that scales to zero when idle, and wait until `model` is loaded.
+
+    Each try stays well under the hosting's 240 s request limit; waking can take a few minutes.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            list_models(settings["llm_url"])
+            _post(settings["llm_url"], "/api/generate", {"model": model, "prompt": "", "keep_alive": "30m"}, 230)
+            return
+        except LLMError as e:
+            if e.kind == "refused":
+                raise
+            if time.monotonic() >= deadline:
+                raise LLMError("The AI didn't start within %.0f s (%s)" % (seconds, e), "starting")
+            sleep(10)
+
+
+_waking = threading.Lock()
+
+
+def wake(settings: Settings) -> None:
+    """For requests that can't wait minutes (notes, questions): return if the AI answers; otherwise
+    start waking it in the background and raise LLMError("starting") so the user can try again."""
+    try:
+        list_models(settings["llm_url"])
+        return
+    except LLMError as e:
+        if e.kind == "refused":
+            raise
+    if _waking.acquire(blocking=False):
+        def run() -> None:
+            try:
+                warm_up(settings, settings["llm_model"], 300)
+            except LLMError as e:
+                log.warning("%s", e)
+            finally:
+                _waking.release()
+        threading.Thread(target=run, name="wake-ai", daemon=True).start()
+    raise LLMError("The AI was asleep; waking it up", "starting")

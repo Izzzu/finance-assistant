@@ -1,0 +1,41 @@
+# Server mode on your Mac, set up like Azure: two made-up signed-in users, Azurite for Blob Storage,
+# and the Ollama already running on your Mac (fast, uses the Mac's GPU).
+#
+#   docker compose up --build
+#   http://localhost:8081   signed in as alice@example.test
+#   http://localhost:8082   signed in as bob@example.test
+#
+# Restart the app (docker compose restart app) and the data is still there: it comes back from Azurite.
+name: local-accountant
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        UV_INDEX_URL: ${UV_INDEX_URL:-}  # empty = install exactly from uv.lock (see Dockerfile)
+    environment:
+      LOCAL_ACCOUNTANT_LLM_URL: http://ollama:11434
+      LOCAL_ACCOUNTANT_LLM_HOSTS: ollama
+      LOCAL_ACCOUNTANT_LLM_WARMUP_SECONDS: "60"
+      # Azurite's public, documented development account (not a secret; it only exists inside Azurite)
+      LOCAL_ACCOUNTANT_BLOB_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+    depends_on: [azurite, ollama]
+    # No published port: like in Azure, the app is only reachable through the sign-in layer (dev-auth).
+
+  dev-auth:
+    image: caddy:2.11.7
+    volumes: ["./deploy/dev-auth.Caddyfile:/etc/caddy/Caddyfile:ro"]
+    ports: ["127.0.0.1:8081:8081", "127.0.0.1:8082:8082"]
+    depends_on: [app]
+
+  ollama:
+    # Forwards to the Ollama on your Mac, so the app sees an "ollama" host as it does in Azure.
+    # Ollama on the Mac listens on localhost and only answers requests addressed to localhost.
+    image: caddy:2.11.7
+    command: ["caddy", "reverse-proxy", "--from", ":11434", "--to", "host.docker.internal:11434",
+              "--header-up", "Host: localhost:11434"]
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.37.0
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--skipApiVersionCheck", "--loose"]

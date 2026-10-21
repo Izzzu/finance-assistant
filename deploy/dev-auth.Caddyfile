@@ -1,0 +1,26 @@
+# Local stand-in for Easy Auth (compose.yaml): each port "signs you in" as a different made-up user by
+# setting the headers Easy Auth sets in Azure. Anything a browser sends in those headers is replaced.
+{
+	admin off
+	auto_https off
+}
+
+(signed_in) {
+	handle /.auth/* {
+		respond "This is the local stand-in for Easy Auth: there's nothing to sign out of here." 200
+	}
+	handle {
+		reverse_proxy app:8765 {
+			header_up X-MS-CLIENT-PRINCIPAL-ID {args[0]}
+			header_up X-MS-CLIENT-PRINCIPAL-NAME {args[1]}
+		}
+	}
+}
+
+:8081 {
+	import signed_in 11111111-1111-4111-8111-111111111111 alice@example.test
+}
+
+:8082 {
+	import signed_in 22222222-2222-4222-8222-222222222222 bob@example.test
+}

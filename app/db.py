@@ -1,16 +1,28 @@
-"""SQLite storage. Everything lives in data/finance.db on this machine only."""
+"""SQLite storage. Local mode: everything lives in data/finance.db on this machine only.
+
+Server mode (LOCAL_ACCOUNTANT_MODE=server): each signed-in user has their own database file,
+data/users/<entra-object-id>/finance.db, and storage.py saves it to Blob Storage after each change.
+"""
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
-from collections.abc import Generator
+import tempfile
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
 from domain import Category, Settings
 
 ROOT = Path(__file__).resolve().parent.parent
+USER_ID_RE = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")  # an Entra object ID
+
+
+def server_mode() -> bool:
+    """True when the app runs as a hosted, multi-user service behind Easy Auth."""
+    return os.environ.get("LOCAL_ACCOUNTANT_MODE", "").strip().lower() == "server"
 
 
 def data_dir() -> Path:
@@ -19,6 +31,18 @@ def data_dir() -> Path:
 
 def db_path() -> Path:
     return data_dir() / "finance.db"
+
+
+def users_dir() -> Path:
+    return data_dir() / "users"
+
+
+def user_db_path(user_id: str) -> Path:
+    """A signed-in user's own database (server mode). Only a well-formed object ID makes a path."""
+    uid = user_id.strip().lower()
+    if not USER_ID_RE.fullmatch(uid):
+        raise PermissionError("not a user id")
+    return users_dir() / uid / "finance.db"
 
 
 # (name, kind, period, description) - the description is given to the local LLM.
@@ -147,21 +171,48 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 
 
-def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path()), timeout=30, check_same_thread=False)
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path or db_path()), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 
+_on_change: list[Callable[[Path], None]] = []  # called with a database's path after changes were committed
+
+
+def on_change(hook: Callable[[Path], None]) -> None:
+    _on_change.append(hook)
+
+
 @contextmanager
-def db() -> Generator[sqlite3.Connection, None, None]:
-    conn = connect()
+def db(path: Path | None = None) -> Generator[sqlite3.Connection, None, None]:
+    p = path or db_path()
+    conn = connect(p)
     try:
         yield conn
         conn.commit()
+        if conn.total_changes:
+            for hook in _on_change:
+                hook(p)
     finally:
         conn.close()
+
+
+def snapshot(path: Path) -> bytes:
+    """A consistent copy of a database that may be in use (SQLite's backup API), as bytes."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".snapshot")
+    os.close(fd)
+    try:
+        src, dst = sqlite3.connect(str(path)), sqlite3.connect(tmp)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        return Path(tmp).read_bytes()
+    finally:
+        os.unlink(tmp)
 
 
 def _owner_only(path: Path, is_dir: bool) -> None:
@@ -171,11 +222,28 @@ def _owner_only(path: Path, is_dir: bool) -> None:
     os.chmod(str(path), stat.S_IRWXU if is_dir else stat.S_IRUSR | stat.S_IWUSR)
 
 
-def init() -> None:
-    d = data_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    _owner_only(d, True)
-    with db() as c:
+_ready: set[Path] = set()  # databases created or upgraded by this process
+
+
+def ensure(path: Path) -> Path:
+    """Create or upgrade a database the first time this process opens it."""
+    if path not in _ready:
+        init(path)
+        _ready.add(path)
+    return path
+
+
+def forget(path: Path) -> None:
+    """The file was replaced or deleted: set it up again on next use."""
+    _ready.discard(path)
+
+
+def init(path: Path | None = None) -> None:
+    p = path or db_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    for d in {data_dir(), *(q for q in p.parents if data_dir() in q.parents)}:  # data/, users/, users/<id>/
+        _owner_only(d, True)
+    with db(p) as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
         if not c.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
@@ -187,7 +255,7 @@ def init() -> None:
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?,?)", (k, v))
         _migrate(c)
-    _owner_only(db_path(), False)
+    _owner_only(p, False)
 
 
 def _add_column(c: sqlite3.Connection, table: str, column: str, decl: str) -> None:
@@ -228,8 +296,16 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("INSERT INTO settings(key, value) VALUES('migration:keys-v2', datetime('now'))")
 
 
+# Server mode: the AI is shared infrastructure, so these come from the environment and users can't change them.
+SERVER_SETTINGS = {"llm_url": "LOCAL_ACCOUNTANT_LLM_URL", "llm_model": "LOCAL_ACCOUNTANT_LLM_MODEL",
+                   "parser_model": "LOCAL_ACCOUNTANT_PARSER_MODEL"}
+
+
 def get_settings(conn: sqlite3.Connection) -> Settings:
-    return {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM settings")}
+    s = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM settings")}
+    if server_mode():
+        s.update({k: os.environ[env] for k, env in SERVER_SETTINGS.items() if os.environ.get(env)})
+    return s
 
 
 def categories(conn: sqlite3.Connection) -> list[Category]:

@@ -16,6 +16,7 @@
     <button data-view="settings" class="tab">Settings</button>
   </nav>
   <div id="aiStatus" class="ai-status" title="">🔒 <span>Local AI…</span></div>
+  <div id="account" class="account hidden"></div>
 </header>
 
 <main>
@@ -44,7 +45,7 @@
     <div id="dropzone" class="dropzone" tabindex="0">
       <div class="dz-icon" aria-hidden="true">⇪</div>
       <p><strong>Drop your statements here</strong> or <label class="link">browse<input id="fileInput" type="file" multiple accept=".pdf,.csv,application/pdf,text/csv" hidden></label></p>
-      <p class="muted">PostFinance · Swisscard · Wise PDFs (CSV also works). Several files at once is fine.<br>Files are read on this computer and not stored.</p>
+      <p class="muted">PostFinance · Swisscard · Wise PDFs (CSV also works). Several files at once is fine.<br><span id="uploadNote">Files are read on this computer and not stored.</span></p>
     </div>
     <div id="fileList" class="file-list"></div>
     <div class="scan-bar">

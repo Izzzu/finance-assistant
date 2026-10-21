@@ -1,0 +1,21 @@
+# Only the app goes into the image: no data, statements, environments or infrastructure.
+.git
+.idea
+.context
+.venv
+.venv-bakeoff
+.pytest_cache
+**/__pycache__
+.DS_Store
+data
+statements
+sample
+tests
+docs
+infra
+bakeoff
+*.db
+*.db-wal
+*.db-shm
+compose.yaml
+deploy

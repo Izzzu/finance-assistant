@@ -65,6 +65,38 @@ Environment variables (optional):
 
 Launcher options: `uv run start.py --port 9000 --no-browser`.
 
+## Server mode (hosted, several people)
+
+The same app can run as a small hosted service, for example in Azure Container Apps:
+
+- **Sign-in:** Easy Auth signs people in. The app reads who they are from the
+  `X-MS-CLIENT-PRINCIPAL-ID` header that Easy Auth sets, and never in local mode.
+- **Per-user data:** each person gets their own database file, `users/<id>/finance.db`. The
+  container works on a local copy and saves it to Blob Storage after each change, because a
+  container's disk doesn't survive a restart.
+- **The AI** runs as a separate Ollama service that may sleep when idle. Scans wake it first; the
+  status pill shows "AI on demand".
+
+Try it on your Mac with Docker. It uses two made-up users, Azurite as Blob Storage, and your Mac's
+Ollama:
+
+```bash
+docker compose up --build
+```
+
+Then open <http://localhost:8081> (alice) and <http://localhost:8082> (bob). The infrastructure for
+Azure is in [`infra/`](infra/README.md).
+
+| Variable (server mode) | Default | Notes |
+|---|---|---|
+| `LOCAL_ACCOUNTANT_MODE` | (empty) | `server` turns server mode on. Only use it behind Easy Auth (or the dev proxy in `compose.yaml`) |
+| `LOCAL_ACCOUNTANT_BLOB_URL` | | Blob container URL, reached with the app's managed identity |
+| `LOCAL_ACCOUNTANT_BLOB_CONNECTION_STRING` | | Instead of the URL: Azurite, the local emulator (container `LOCAL_ACCOUNTANT_BLOB_CONTAINER`, default `userdata`) |
+| `LOCAL_ACCOUNTANT_STORAGE_DIR` | | Instead of the URL: a plain folder, for development |
+| `LOCAL_ACCOUNTANT_LLM_URL`, `…_LLM_MODEL`, `…_PARSER_MODEL` | from Settings | The shared AI. Users can't change these in server mode |
+| `LOCAL_ACCOUNTANT_LLM_WARMUP_SECONDS` | `300` | How long a scan waits for a sleeping AI to start |
+| `LOCAL_ACCOUNTANT_MAX_SCAN_MB` | `200` | Upload limit per scan |
+
 ## More info
 
 - [docs/EVAL.md](docs/EVAL.md): automated tests and the local AI's measured accuracy

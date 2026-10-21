@@ -162,7 +162,7 @@ def test_correcting_a_misread_row_fixes_the_balance_check(client):
 
 def test_edit_validation_and_delete(client):
     _scan(client)
-    t = client.get("/api/search?q=fressnapf").json()[0]
+    t = client.post("/api/search", json={"q": "fressnapf"}, headers=H).json()[0]
     assert client.put("/api/transactions/%d" % t["id"], json={"amount": 0}, headers=H).status_code == 400
     assert client.put("/api/transactions/%d" % t["id"], json={"date": "31.09.2026"}, headers=H).status_code == 400
     assert client.put("/api/transactions/%d" % t["id"], json={"amount": -1}).status_code == 403  # no CSRF header
@@ -197,7 +197,7 @@ def test_running_balance_file_rechecks_after_correction(client):
 
 def test_split_half_counts_only_your_part(client):
     _scan(client)
-    rent = client.get("/api/search?q=IMMO").json()[0]
+    rent = client.post("/api/search", json={"q": "IMMO"}, headers=H).json()[0]
     before = client.get("/api/report/month/2026-09").json()
     assert client.post("/api/transactions/%d/share" % rent["id"], json={"share": 0.5}, headers=H).status_code == 200
     after = client.get("/api/report/month/2026-09").json()

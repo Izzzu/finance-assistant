@@ -10,6 +10,9 @@ dependencies = [
     "uvicorn",
     "python-multipart",
     "pdfplumber",
+    # Server mode only: per-user databases are saved to your own Blob Storage (MIT). Not used locally.
+    "azure-storage-blob>=12.31.0",
+    "azure-identity>=1.26.0",
 ]
 
 [dependency-groups]
