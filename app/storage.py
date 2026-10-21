@@ -2,10 +2,12 @@
 
 A Container Apps replica has no disk that survives a restart or a deploy. So the replica works on
 local copies (data/users/<id>/finance.db) and saves a whole-file copy to Blob Storage shortly after
-every change; Blob versioning keeps every save. A lease on a lock blob makes sure only one replica
-writes at a time, e.g. while a deploy briefly runs the old and the new revision side by side.
-Until this replica holds the lease and has loaded the databases, ready() is False and the API
-answers 503.
+every change; Blob versioning keeps every save. Until the databases are loaded, ready() is False
+and the API answers 503.
+
+There's no lock: the app assumes it's the only replica writing. A deploy briefly runs the old and
+the new revision side by side, and a change made on the old one then can be lost. That's a
+decided shortcut (docs/future-improvements.md): don't use the app while deploying.
 
 Where the files go, the first one set wins:
   LOCAL_ACCOUNTANT_BLOB_URL                https://<account>.blob.core.windows.net/<container>,
@@ -16,12 +18,10 @@ Where the files go, the first one set wins:
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("local_accountant.storage")
 
-LOCK = "lock"      # the blob whose lease marks the one replica allowed to write
 PREFIX = "users/"  # users/<object-id>/finance.db
 
 
@@ -41,20 +40,14 @@ class Store(Protocol):
     def get(self, name: str) -> bytes: ...
     def put(self, name: str, data: bytes) -> None: ...
     def delete(self, name: str) -> None: ...
-    def acquire(self, name: str, seconds: int) -> str | None:
-        """A new lease id, or None while someone else holds the lease."""
-        ...
-    def renew(self, name: str, lease: str) -> bool: ...
-    def release(self, name: str, lease: str) -> None: ...
 
 
 class FolderStore:
-    """Blobs as files in a folder, leases as small JSON files next to them. For development and tests."""
+    """Blobs as files in a folder. For development and tests."""
 
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self._mu = threading.Lock()
 
     def _path(self, name: str) -> Path:
         p = (self.root / name).resolve()
@@ -66,7 +59,7 @@ class FolderStore:
         out: list[str] = []
         for p in self.root.rglob("*"):
             n = p.relative_to(self.root).as_posix()
-            if p.is_file() and n.startswith(prefix) and not n.endswith((".lease", ".tmp")):
+            if p.is_file() and n.startswith(prefix) and not n.endswith(".tmp"):
                 out.append(n)
         return sorted(out)
 
@@ -82,40 +75,6 @@ class FolderStore:
 
     def delete(self, name: str) -> None:
         self._path(name).unlink(missing_ok=True)
-
-    def _lease(self, name: str) -> tuple[Path, dict[str, object] | None]:
-        f = self._path(name + ".lease")
-        try:
-            cur: dict[str, object] = json.loads(f.read_text())
-        except (OSError, ValueError):
-            return f, None
-        return f, cur
-
-    def acquire(self, name: str, seconds: int) -> str | None:
-        with self._mu:
-            f, cur = self._lease(name)
-            if cur and float(str(cur["until"])) > time.time():
-                return None
-            lease = uuid.uuid4().hex
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps({"id": lease, "seconds": seconds, "until": time.time() + seconds}))
-            return lease
-
-    def renew(self, name: str, lease: str) -> bool:
-        with self._mu:
-            f, cur = self._lease(name)
-            if not cur or cur["id"] != lease:
-                return False
-            cur["until"] = time.time() + float(str(cur["seconds"]))
-            f.write_text(json.dumps(cur))
-            return True
-
-    def release(self, name: str, lease: str) -> None:
-        with self._mu:
-            f, cur = self._lease(name)
-            if cur and cur["id"] == lease:
-                f.unlink(missing_ok=True)
-
 
 class AzureStore:
     """A Blob Storage container, through the Azure SDK."""
@@ -139,55 +98,18 @@ class AzureStore:
         except ResourceNotFoundError:
             pass
 
-    def acquire(self, name: str, seconds: int) -> str | None:
-        from azure.core.exceptions import HttpResponseError
-        blob = self.c.get_blob_client(name)
-        try:
-            blob.upload_blob(b"", overwrite=False)  # the lock blob must exist before it can be leased
-        except HttpResponseError as e:
-            if e.status_code not in (409, 412):  # already there (and maybe leased)
-                raise
-        try:
-            return blob.acquire_lease(lease_duration=seconds).id
-        except HttpResponseError as e:
-            if e.status_code == 409:  # another replica holds it
-                return None
-            raise
-
-    def renew(self, name: str, lease: str) -> bool:
-        from azure.core.exceptions import HttpResponseError
-        from azure.storage.blob import BlobLeaseClient
-        try:
-            BlobLeaseClient(self.c.get_blob_client(name), lease_id=lease).renew()
-            return True
-        except HttpResponseError:
-            return False
-
-    def release(self, name: str, lease: str) -> None:
-        from azure.core.exceptions import HttpResponseError
-        from azure.storage.blob import BlobLeaseClient
-        try:
-            BlobLeaseClient(self.c.get_blob_client(name), lease_id=lease).release()
-        except HttpResponseError:
-            pass
-
-
 def blob_name(path: Path) -> str:
     """data/users/<id>/finance.db -> users/<id>/finance.db"""
     return path.relative_to(db.data_dir()).as_posix()
 
 
 class Sync:
-    """Single writer: holds the lease, loads every user database at start, saves changes soon after."""
+    """Loads every user database at start, saves changes soon after."""
 
-    def __init__(self, store: Store, debounce: float = 2.0, lease_seconds: int = 60, retry: float = 5.0) -> None:
-        if not 15 <= lease_seconds <= 60:
-            raise ValueError("Blob Storage leases last 15 to 60 seconds")
+    def __init__(self, store: Store, debounce: float = 2.0, retry: float = 5.0) -> None:
         self.store = store
         self.debounce = debounce
-        self.lease_seconds = lease_seconds
-        self.retry = retry  # seconds between attempts to get the lease
-        self.lease: str | None = None
+        self.retry = retry  # seconds between attempts to load, while Blob Storage doesn't answer
         self.ready = threading.Event()
         self._stop = threading.Event()
         self._mu = threading.Lock()
@@ -199,36 +121,17 @@ class Sync:
         self._thread.start()
 
     def _run(self) -> None:
-        while not self._stop.is_set() and not self.lease:
+        while not self._stop.is_set():
             try:
-                self.lease = self.store.acquire(LOCK, self.lease_seconds)
+                self.load_all()
+                break
             except Exception:
-                log.exception("couldn't get the storage lease; retrying")
-            if not self.lease:
-                log.warning("another replica holds the storage lease; waiting for it")
+                log.exception("couldn't load the databases from Blob Storage; retrying")
                 self._stop.wait(self.retry)
         if self._stop.is_set():
             return
-        self.load_all()
         self.ready.set()
-        renewed = next_renew = time.monotonic()
         while not self._stop.wait(0.25):
-            now = time.monotonic()
-            if now >= next_renew:
-                try:
-                    ok = self.store.renew(LOCK, self.lease or "")
-                except Exception:
-                    log.exception("couldn't renew the storage lease; retrying")
-                    ok = None
-                if ok:
-                    renewed, next_renew = now, now + self.lease_seconds / 3
-                elif ok is False or now - renewed > self.lease_seconds:
-                    log.error("lost the storage lease (another replica took over); this replica stops writing")
-                    self.ready.clear()
-                    self.lease = None
-                    return
-                else:
-                    next_renew = now + 5
             self._save_due()
 
     def load_all(self) -> None:
@@ -259,7 +162,7 @@ class Sync:
             for p in due:
                 del self._pending[p]
         for p in due:
-            if not self.lease or not p.exists():
+            if not p.exists():
                 continue
             try:
                 self.store.put(blob_name(p), db.snapshot(p))
@@ -284,10 +187,7 @@ class Sync:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=10)
-        if self.lease:
-            self.flush()
-            self.store.release(LOCK, self.lease)
-            self.lease = None
+        self.flush()
         self.ready.clear()
 
 
@@ -332,9 +232,9 @@ def _changed(path: Path) -> None:
 db.on_change(_changed)
 
 
-def start(store: Store | None = None, debounce: float = 2.0, lease_seconds: int = 60) -> Sync:
+def start(store: Store | None = None, debounce: float = 2.0) -> Sync:
     global _sync
-    _sync = Sync(store or from_env(), debounce, lease_seconds)
+    _sync = Sync(store or from_env(), debounce)
     _sync.start()
     return _sync
 

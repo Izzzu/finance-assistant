@@ -191,7 +191,7 @@ def test_download_and_delete_my_data(client, env):
 def test_data_survives_a_restart(env, monkeypatch):
     c = _start(monkeypatch, env)
     _scan(c, A)
-    c.__exit__(None, None, None)  # shutdown: pending saves are flushed, the lease released
+    c.__exit__(None, None, None)  # shutdown: pending saves are flushed
     import shutil
     shutil.rmtree(env / "data")   # a new replica starts with an empty disk
     c = _start(monkeypatch, env)
@@ -204,10 +204,15 @@ def test_data_survives_a_restart(env, monkeypatch):
 def test_api_waits_until_storage_is_ready(env, monkeypatch):
     from fastapi.testclient import TestClient
     import server
-    held = storage.FolderStore(env / "blobs")
-    lease = held.acquire(storage.LOCK, 60)  # another replica still holds the lease
-    assert lease
+    loaded = threading.Event()
+    load_all = storage.Sync.load_all
+
+    def slow_load(self):  # e.g. many databases to download
+        loaded.wait(10)
+        load_all(self)
+
+    monkeypatch.setattr(storage.Sync, "load_all", slow_load)
     with TestClient(server.app) as c:
         r = c.get("/api/status", headers=who(A))
         assert r.status_code == 503 and "starting" in r.json()["detail"]
-        held.release(storage.LOCK, lease)
+        loaded.set()

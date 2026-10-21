@@ -1,4 +1,4 @@
-"""Server mode storage: per-user databases saved to Blob Storage, one writing replica at a time.
+"""Server mode storage: per-user databases saved to Blob Storage.
 
 Runs against FolderStore (a folder that behaves like a Blob container). The same tests run against
 Azurite, the local Blob emulator, when AZURITE_CONNECTION_STRING is set (docker compose up azurite).
@@ -44,7 +44,7 @@ def store(request, tmp_path, monkeypatch):
 
 @pytest.fixture
 def sync(store):
-    s = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)
+    s = storage.Sync(store, debounce=0.05, retry=0.05)
     s.start()
     assert _wait(s.ready.is_set)
     yield s
@@ -69,7 +69,7 @@ def test_saved_databases_come_back_on_start(store, tmp_path):
                         "INSERT INTO settings VALUES('currency', 'EUR');")
     store.put("users/%s/finance.db" % A, src.read_bytes())
     store.put("users/not-a-user/finance.db", b"ignored")  # only well-formed object IDs become paths
-    s = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)
+    s = storage.Sync(store, debounce=0.05, retry=0.05)
     s.start()
     try:
         assert _wait(s.ready.is_set)
@@ -81,25 +81,21 @@ def test_saved_databases_come_back_on_start(store, tmp_path):
         s.stop()
 
 
-def test_only_one_replica_writes(sync, store):
-    second = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)
-    second.start()
-    try:
-        time.sleep(0.3)
-        assert not second.ready.is_set()  # e.g. the new revision during a deploy waits for the old one
-        sync.stop()                       # the old replica saves and lets go of the lease
-        assert _wait(second.ready.is_set)
-    finally:
-        second.stop()
+def test_start_retries_until_blob_storage_answers(store, monkeypatch):
+    calls = []
+    names = store.names
 
+    def flaky(prefix):
+        calls.append(prefix)
+        if len(calls) == 1:
+            raise OSError("Blob Storage not reachable")
+        return names(prefix)
 
-def test_a_replica_that_loses_the_lease_stops(store, monkeypatch):
-    s = storage.Sync(store, debounce=0.05, lease_seconds=15, retry=0.05)  # 15-60 s, as in Blob Storage
+    monkeypatch.setattr(store, "names", flaky)
+    s = storage.Sync(store, debounce=0.05, retry=0.05)
     s.start()
     try:
-        assert _wait(s.ready.is_set)
-        monkeypatch.setattr(store, "renew", lambda name, lease: False)  # someone else took over
-        assert _wait(lambda: not s.ready.is_set(), seconds=8)            # noticed at the next renewal (5 s)
+        assert _wait(s.ready.is_set) and len(calls) == 2  # a blip at start-up doesn't leave it "starting"
     finally:
         s.stop()
 

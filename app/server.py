@@ -57,13 +57,13 @@ _user_db: ContextVar[Path | None] = ContextVar("user_db", default=None)
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     if db.server_mode():
-        storage.start()  # takes the single-writer lease and loads the user databases in the background
+        storage.start()  # loads the user databases in the background
     else:
         db.init()
     try:
         yield
     finally:
-        storage.stop()   # saves what's pending and releases the lease
+        storage.stop()   # saves what's pending
 
 
 log = logging.getLogger("local_accountant.server")

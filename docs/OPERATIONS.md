@@ -1,7 +1,8 @@
 # Operations (hosted app)
 
 How to run Local Accountant once it's deployed to Azure Container Apps. Setting up the
-infrastructure is in [infra/README.md](../infra/README.md).
+infrastructure is in [infra/README.md](../infra/README.md). Shortcuts to keep in mind, such as not
+using the app while deploying, are in [future-improvements.md](future-improvements.md).
 
 ## How to update the model in the application
 
