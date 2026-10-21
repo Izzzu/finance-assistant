@@ -126,7 +126,18 @@ def test_warm_up_waits_until_the_ai_answers(monkeypatch):
     monkeypatch.setattr(llm, "list_models", models)
     monkeypatch.setattr(llm, "_post", lambda url, path, body, timeout: posts.append((path, body)) or {})
     llm.warm_up({"llm_url": "http://ollama"}, "qwen3:8b", 60, sleep=lambda s: None)
-    assert len(tries) == 3 and posts == [("/api/generate", {"model": "qwen3:8b", "prompt": "", "keep_alive": "30m"})]
+    assert len(tries) == 3 and posts == [("/api/generate", {"model": "qwen3:8b", "prompt": "", "keep_alive": "30m",
+                                                            "options": {"num_ctx": llm.SERVER_NUM_CTX}})]
+
+
+@pytest.mark.parametrize("options", [None, {"num_ctx": 4096}, {"num_ctx": 16384, "num_predict": 6000}])
+def test_server_mode_loads_the_model_once(monkeypatch, options):
+    """Ollama reloads the model when num_ctx changes, so in server mode every request uses the same one."""
+    monkeypatch.setenv("LOCAL_ACCOUNTANT_MODE", "server")
+    sent = []
+    monkeypatch.setattr(llm, "_post", lambda url, path, body, timeout: sent.append(body) or {"message": {}})
+    llm.chat({"llm_url": "http://ollama", "llm_model": "qwen3:8b"}, [], options=options)
+    assert sent[0]["options"]["num_ctx"] == llm.SERVER_NUM_CTX
 
 
 def test_warm_up_gives_up_with_a_plain_message(monkeypatch):

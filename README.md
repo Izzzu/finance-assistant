@@ -101,6 +101,7 @@ Azure is in [`infra/`](infra/README.md).
 
 - [docs/EVAL.md](docs/EVAL.md): automated tests and the local AI's measured accuracy
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, scan flow, data model
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): running the hosted app, e.g. changing the AI model
 - [docs/pdf-extraction-options.md](docs/pdf-extraction-options.md): how the statement reader was chosen
 
 Released under the [MIT License](LICENSE). Exchange rates come from the European Central

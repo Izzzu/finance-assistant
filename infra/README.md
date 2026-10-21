@@ -7,6 +7,10 @@ are in the production plan; this folder holds the Terraform.
 |---|---|---|
 | `bootstrap/` | Run once: the storage account for Terraform state (sign-in only, versioned, delete lock) and a monthly budget with alerts | Local `terraform.tfstate`, ignored by Git |
 | `prod/` | Everything else (from Phase 2) | Remote, in the bootstrap storage account |
+| `scripts/` | `upload-model.sh`: copies an Ollama model from your Mac to the models share | |
+
+Running the deployed app (for example changing the AI model) is in
+[docs/OPERATIONS.md](../docs/OPERATIONS.md).
 
 The repository is public: real values go only in `*.auto.tfvars` and `backend.hcl`, which Git
 ignores. The `example.tfvars` files show what to fill in.

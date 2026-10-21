@@ -8,5 +8,21 @@ data "azurerm_client_config" "current" {
   }
 }
 
-# The Container Apps environment, apps, storage and Entra sign-in are added in Phase 2
-# (.context/PRODUCTION-PLAN.md §11).
+data "azuread_client_config" "current" {}
+
+locals {
+  tags     = { app = "local-accountant", part = "prod", managed_by = "terraform" }
+  app_fqdn = "app.${azapi_resource.env.output.properties.defaultDomain}" # the app's address (known before it exists)
+}
+
+resource "random_string" "suffix" { # for names that must be unique across Azure
+  length  = 6
+  upper   = false
+  special = false
+}
+
+resource "azurerm_resource_group" "app" {
+  name     = "rg-local-accountant"
+  location = var.location
+  tags     = local.tags
+}

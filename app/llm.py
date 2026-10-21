@@ -13,9 +13,15 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
+import db
 from domain import JSON, Settings
 
 log = logging.getLogger("local_accountant.llm")
+
+# Server mode: one context size for every request. Ollama reloads the model whenever num_ctx
+# changes, and on the hosted GPU each reload costs a minute or more. Big enough for the longest
+# statement page; the T4 has room for it.
+SERVER_NUM_CTX = 16384
 
 # No ProxyHandler entries: never route requests through HTTP(S)_PROXY env settings.
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -99,12 +105,15 @@ def list_models(url: str) -> list[str]:
 def chat(settings: Settings, messages: list[Message], schema: JSON | None = None, timeout: float = 600,
          model: str | None = None, options: dict[str, Any] | None = None) -> str:
     """One chat request to the local model. options: extra Ollama options (num_ctx, num_predict, ...)."""
+    opts: dict[str, Any] = {"temperature": 0, "seed": 42, "num_ctx": 8192, **(options or {})}
+    if db.server_mode():
+        opts["num_ctx"] = SERVER_NUM_CTX
     body: JSON = {
         "model": model or settings["llm_model"],
         "messages": messages,
         "stream": False,
         "think": False,
-        "options": {"temperature": 0, "seed": 42, "num_ctx": 8192, **(options or {})},
+        "options": opts,
     }
     if schema:
         body["format"] = schema
@@ -141,7 +150,8 @@ def warm_up(settings: Settings, model: str, seconds: float, sleep: Callable[[flo
     while True:
         try:
             list_models(settings["llm_url"])
-            _post(settings["llm_url"], "/api/generate", {"model": model, "prompt": "", "keep_alive": "30m"}, 230)
+            _post(settings["llm_url"], "/api/generate", {"model": model, "prompt": "", "keep_alive": "30m",
+                                                         "options": {"num_ctx": SERVER_NUM_CTX}}, 230)
             return
         except LLMError as e:
             if e.kind == "refused":

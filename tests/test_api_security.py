@@ -67,6 +67,7 @@ def test_security_headers(client):
     r = client.get("/")
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["referrer-policy"] == "same-origin"  # Easy Auth needs a Referer on POSTs
     assert "access-control-allow-origin" not in r.headers
 
 

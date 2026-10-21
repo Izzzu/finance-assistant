@@ -33,3 +33,58 @@ variable "home_ip_cidrs" {
     error_message = "home_ip_cidrs must list IPv4 CIDRs such as \"203.0.113.7/32\"."
   }
 }
+
+variable "alert_email" {
+  description = "Where alerts go (e.g. the GPU didn't scale back to zero)."
+  type        = string
+  sensitive   = true
+}
+
+variable "deploy_apps" {
+  description = "Stage 2: create the container apps and sign-in. Leave false until the images are in the registry (infra/README.md)."
+  type        = bool
+  default     = false
+}
+
+variable "app_image" {
+  description = "The app image to start with, e.g. <registry>.azurecr.io/local-accountant:<tag>. Later deploys change it with az containerapp update."
+  type        = string
+  default     = ""
+}
+
+variable "ollama_version" {
+  description = "The ollama/ollama image version, copied into the registry with az acr import."
+  type        = string
+  default     = "0.40.7"
+}
+
+variable "gpu_cpu" {
+  description = "vCPUs for the GPU replica (plan decision D8: the smallest Azure accepts; the full T4 profile is 8)."
+  type        = number
+  default     = 4
+}
+
+variable "gpu_memory" {
+  description = "Memory for the GPU replica (the full T4 profile is 56Gi)."
+  type        = string
+  default     = "16Gi"
+}
+
+variable "invitees" {
+  description = "People to invite, as name => email. Adding someone triggers sending them an invitation."
+  type        = map(string)
+  default     = {}
+  sensitive   = true
+}
+
+variable "llm_model" {
+  description = "Ollama model for categories, notes and questions. It must be on the models share (infra/scripts/upload-model.sh)."
+  type        = string
+  default     = "qwen3:8b"
+}
+
+variable "parser_model" {
+  description = "Ollama model for reading statements. Usually the same as llm_model."
+  type        = string
+  default     = "qwen3:8b"
+}
