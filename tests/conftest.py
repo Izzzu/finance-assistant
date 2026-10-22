@@ -60,7 +60,7 @@ def fake_ecb(monkeypatch):
     return original
 
 
-# ---------------------------------------------------------------- statement reader: real pdfplumber, simulated AI
+# ---------------------------------------------------------------- statement reader: real page reader, simulated AI
 
 class FakeParserAI:
     """Stands in for the local AI in pdf_import: answers each page with the JSON the real model should give.

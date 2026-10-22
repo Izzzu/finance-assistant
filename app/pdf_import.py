@@ -1,30 +1,26 @@
 """Bank and credit-card statement PDFs -> transactions, for any layout. No bank-specific rules.
 
-  1. pdfplumber reads the PDF's own text layer -> each page as text lines, with every amount in a table
-     labelled with the column header it's printed under ("[Money out] 87.35")
+  1. pdf_pages reads the PDF's own text layer -> each page as Markdown, with tables as Markdown tables
   2. a local LLM (Ollama) turns each page into JSON transactions
   3. generic checks, the same for every bank:
      - every amount must be printed in the PDF's text layer (rows the PDF doesn't contain are dropped)
      - opening + movements = closing, or each running balance follows from the row before
 
-No models are needed to read the PDF, and the PDF itself never leaves this computer.
+The PDF itself never leaves this computer.
 """
 from __future__ import annotations
 
 import datetime
-import io
 import json
 import logging
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import Any, TypedDict
-
-import pdfplumber
+from typing import TypedDict
 
 import llm
-from domain import JSON, BalanceCheck, ReadError, ReadResult, Settings, StatementTxn
+from domain import JSON, BalanceCheck, ReadResult, Settings, StatementTxn
 from importer import parse_amount
+from pdf_pages import FORMAT, Page, read_pages
 from textutil import last4
 
 DEFAULT_PARSER_MODEL = "qwen3:8b"
@@ -54,10 +50,6 @@ SCHEMA: JSON = {
                 "currency": {"type": ["string", "null"]}}}}},
 }
 
-# How a page is shown to the AI (see page_lines)
-PAGE_FORMAT = ('as text: one line per printed line, " | " between columns, and each amount in a table preceded '
-               "by its column header in square brackets, e.g. [Money out] 87.35")
-
 INSTRUCTIONS = """You read one page of a bank or credit-card statement (%s) and return its
 transactions as JSON.
 - One entry per transaction. Every table row that has an amount (in a credit, debit, in, out or amount
@@ -73,20 +65,9 @@ transactions as JSON.
 - Opening/previous balance, closing/new balance, carried/brought forward lines, totals and summaries are NOT
   transactions. Put opening and closing balance into "statement" if the page shows them.
 - statement.bank: the bank or card issuer's name. statement_type: credit_card or bank_account.
-- Copy digits exactly. Never invent anything. If the page has no transactions, return an empty list.""" % PAGE_FORMAT
+- Copy digits exactly. Never invent anything. If the page has no transactions, return an empty list.""" % FORMAT
 
 NUM_RE = re.compile(r"\d{1,3}(?:[ '’, ]\d{3})+[.,]\d{2}|\d+[.,]\d{2}")
-
-AMOUNT_RE = re.compile(r"[(+\-−]?(?:\d{1,3}(?:['’,.]\d{3})+|\d+)[.,]\d{2}[)\-]?")  # one printed word
-SIGNS = {"CR", "DR", "Cr", "Dr", "-", "+"}
-
-
-@dataclass(frozen=True)
-class Page:
-    """One PDF page: the text shown to the AI (see page_lines) and the PDF's own text layer."""
-    number: int
-    content: str
-    text: str
 
 
 class PageTrace(TypedDict):
@@ -107,116 +88,12 @@ Progress = Callable[[int, int, str], None]
 """progress(page, pages, stage)"""
 
 
-# ------------------------------------------------------------------ 1. pdfplumber: page -> text for the AI
-
-def read_pages(data: bytes) -> list[Page]:
-    """PDF bytes -> [Page]: the text shown to the AI and the text layer the checks use."""
-    with pdfplumber.open(io.BytesIO(data)) as pdf:
-        pages: list[Any] = list(pdf.pages)  # pdfplumber has no type hints
-        texts = [str(p.extract_text() or "") for p in pages]
-        if not any(t.strip() for t in texts):
-            raise ReadError("This PDF is a scanned image. Scanned statements can't be read yet.")
-        return [Page(i + 1, shown, text) for i, (shown, text) in enumerate(zip(page_lines(pages), texts))]
-
-
-@dataclass
-class _Cell:
-    """Words printed close together on one line. An amount in a table is a cell of its own."""
-    x0: float
-    x1: float
-    text: str
-    amount: bool
-
-
-def _cells(words: list[dict[str, Any]]) -> list[_Cell]:
-    """One printed line -> cells. A gap wider than half the line height starts a new cell."""
-    gap = max(float(w["bottom"]) - float(w["top"]) for w in words) / 2
-    ws = sorted(words, key=lambda w: float(w["x0"]))
-    cells: list[_Cell] = []
-    for i, w in enumerate(ws):
-        text, x0, x1 = str(w["text"]), float(w["x0"]), float(w["x1"])
-        prev = cells[-1] if cells else None
-        near = prev is not None and x0 - prev.x1 <= gap
-        nxt = ws[i + 1] if i + 1 < len(ws) else None
-        before_amount = nxt is not None and bool(AMOUNT_RE.fullmatch(str(nxt["text"]))) \
-            and float(nxt["x0"]) - x1 <= 2 * gap
-        if prev and near and re.fullmatch(r"[(+\-−]?\d{1,3}", prev.text) and re.match(r"\d{3}[.,'’]", text):
-            prev.text, prev.x1, prev.amount = prev.text + " " + text, x1, True  # "1 234,56"
-        elif AMOUNT_RE.fullmatch(text):
-            if prev and x0 - prev.x1 <= 2 * gap and re.fullmatch(r"[A-Z]{3}", prev.text):
-                prev.text, prev.x1, prev.amount = prev.text + " " + text, x1, True  # "CHF 87.35"
-            elif prev and near and not prev.amount:
-                prev.text, prev.x1 = prev.text + " " + text, x1  # inside running text: "Converted 200.00 CHF to"
-            else:
-                cells.append(_Cell(x0, x1, text, True))
-        elif prev and near and not (prev.amount and re.fullmatch(r"[A-Z]{3}", text) and before_amount):
-            if prev.amount and text not in SIGNS and not re.fullmatch(r"[A-Z]{3}", text):
-                prev.amount = False  # an amount followed by more words is running text
-            prev.text, prev.x1 = prev.text + " " + text, x1  # next word, or "87.35 CR" / "87.35 EUR"
-        else:
-            cells.append(_Cell(x0, x1, text, False))
-    return cells
-
-
-def _lines(page: Any) -> list[list[_Cell]]:
-    """A page's words grouped into printed lines, top to bottom."""
-    rows: list[list[dict[str, Any]]] = []
-    for w in sorted(page.extract_words(), key=lambda w: float(w["top"])):
-        if rows and float(w["top"]) - float(rows[-1][0]["top"]) <= 3:
-            rows[-1].append(w)
-        else:
-            rows.append([w])
-    return [_cells(r) for r in rows]
-
-
-def _is_header(cells: list[_Cell]) -> bool:
-    """Column headers: two or more short labels without digits."""
-    return len(cells) >= 2 and all(len(c.text.split()) <= 4 and not re.search(r"\d", c.text) for c in cells)
-
-
-def _column(header: list[_Cell], amount: _Cell) -> _Cell | None:
-    """The header an amount is printed under: the nearest one, overlapping or at most 40 pt away
-    (headers are often left-aligned over right-aligned amounts)."""
-    def dist(h: _Cell) -> float:
-        return max(0.0, h.x0 - amount.x1, amount.x0 - h.x1)
-    fits = [h for h in header if dist(h) <= 40]
-    return min(fits, key=lambda h: (dist(h), abs(h.x0 + h.x1 - amount.x0 - amount.x1)), default=None)
-
-
-def page_lines(pages: list[Any]) -> list[str]:
-    """Each pdfplumber page as text: one line per printed line, " | " between columns, and each amount in
-    a table labelled with the column header it's printed under, e.g. "[Money out] 87.35". The nearest
-    header line above that fits the amounts is used; a page without one uses the previous page's.
-    It doesn't need to be perfect, only clear enough for the AI: the checks catch what it gets wrong."""
-    out: list[str] = []
-    header: list[_Cell] | None = None
-    for page in pages:
-        lines = _lines(page)
-        left = min((cells[0].x0 for cells in lines), default=0.0)
-        shown: list[str] = []
-        for i, cells in enumerate(lines):
-            amounts = [c for c in cells if c.amount]
-            need = min(2, len(amounts))
-            found = next((h for h in [*reversed(lines[:i]), *([header] if header else [])]
-                          if _is_header(h) and sum(1 for a in amounts if _column(h, a)) >= need), None) \
-                if amounts else None
-            if found:
-                header = found
-            parts: list[str] = []
-            for c in cells:
-                col = _column(found, c) if found and c.amount else None
-                parts.append("[%s] %s" % (col.text, c.text) if col else c.text)
-            shown.append(("    " if cells[0].x0 - left > 12 else "") + " | ".join(parts))
-        out.append("\n".join(shown))
-    return out
-
-
 # ------------------------------------------------------------------ 2. LLM -> JSON
 
 def llm_page(settings: Settings, page: Page, n_pages: int, last_date: str | None) -> str:
     """Ask the local model for one page's transactions. Returns the model's raw JSON text."""
     hint = " The last transaction date on the previous page was %s." % last_date if last_date else ""
-    prompt = "%s\n\nThis is page %d of %d.%s\n\n----- PAGE (text) -----\n%s" % (
+    prompt = "%s\n\nThis is page %d of %d.%s\n\n----- PAGE -----\n%s" % (
         INSTRUCTIONS, page.number, n_pages, hint, page.content[:20000])
     return llm.chat(settings, [{"role": "user", "content": prompt}], SCHEMA, timeout=900,
                     model=settings.get("parser_model") or DEFAULT_PARSER_MODEL,
@@ -363,7 +240,8 @@ def parse_pdf(data: bytes, settings: Settings, default_currency: str = "CHF", pr
 
         rows: list[JSON] = obj.get("transactions") or []
         for t in rows:
-            amount = round((_num(t.get("money_in")) or 0) - (_num(t.get("money_out")) or 0), 2)
+            # the field says the direction; answers sometimes still carry the printed minus sign
+            amount = round(abs(_num(t.get("money_in")) or 0) - abs(_num(t.get("money_out")) or 0), 2)
             description = re.sub(r"\s+", " ", _text(t.get("description"))).strip()[:300]
             if not amount:
                 continue

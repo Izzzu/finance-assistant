@@ -1,4 +1,4 @@
-"""Statement reader: pdfplumber (real) -> AI (simulated, see conftest.FakeParserAI) -> generic checks (real)."""
+"""Statement reader: page reader (real) -> AI (simulated, see conftest.FakeParserAI) -> generic checks (real)."""
 import io
 import json
 
@@ -21,28 +21,44 @@ def _check(fn, bank):
     return r
 
 
-def test_reader_labels_amounts_with_their_column():
+def column_of(markdown, value):
+    """The header of the Markdown table column a cell with exactly this value is in."""
+    header = None
+    for line in markdown.splitlines():
+        if not line.startswith("|"):
+            header = None
+            continue
+        if set(line.strip()) <= set("|-"):
+            continue
+        cells = [c.strip("* ") for c in line.strip()[1:-1].split("|")]  # "||x|" starts with an empty cell
+        if header is None:
+            header = cells
+        elif value in cells:
+            return header[cells.index(value)]
+    return None
+
+
+def test_reader_keeps_amounts_under_their_column():
     page = pdf_import.read_pages(statements.postfinance()[0])[0]
     assert "7'450.00" in page.text  # the PDF's own text layer, used to verify amounts
-    assert "| [Gutschrift] 7'450.00 | 01.09.26 | [Saldo] 11'950.00" in page.content
-    assert "| [Lastschrift] 2'100.00 |" in page.content
-    assert "\n    MIGROS M ZUERICH\n" in page.content  # continuation lines are indented
+    assert column_of(page.content, "7'450.00") == "Gutschrift"
+    assert column_of(page.content, "2'100.00") == "Lastschrift"
+    assert column_of(page.content, "11'950.00") == "Saldo"
     neo = pdf_import.read_pages(unseen_layouts.neobank()[0])[0].content
-    assert "| [Money out] CHF 87.35 | [Balance] CHF 1,112.65" in neo
-    assert "| [Money in] CHF 7,450.00 | [Balance] CHF 8,562.65" in neo
-    assert "Opening balance | CHF 1,200.00" in neo  # the summary above the table isn't labelled
+    assert column_of(neo, "CHF 87.35") == "Money out"
     card = pdf_import.read_pages(unseen_layouts.creditcard()[0])[0].content
-    assert "| [Original] EUR 45.00 | [CHF] 42.35" in card and "| [CHF] 900.00 CR" in card
+    assert column_of(card, "EUR 45.00") == "Original" and column_of(card, "900.00 CR") == "CHF"
 
 
 def test_reader_keeps_amounts_in_running_text_as_text():
     page = pdf_import.read_pages(statements.wise()[0])[0].content
-    assert "Converted 200.00 CHF to 212.40 EUR | [Outgoing] -200.00 | [Balance] 420.00" in page
+    assert column_of(page, "Converted 200.00 CHF to 212.40 EUR") == "Description"
+    assert column_of(page, "-200.00") == "Outgoing"
 
 
 def test_reader_keeps_spaced_thousands_as_one_amount():
     page = pdf_import.read_pages(statements.postfinance_en_daily()[0])[0]
-    assert "[Credit] 7 450.00" in page.content and "[Balance] 15 086.76" in page.content
+    assert column_of(page.content, "7 450.00") == "Credit" and column_of(page.content, "15 086.76") == "Balance"
 
 
 @pytest.mark.parametrize("fn,bank", [(statements.postfinance, "PostFinance"), (statements.swisscard, "Swisscard"),
@@ -80,6 +96,16 @@ def test_merged_rows_are_caught_by_the_checks(fake_parser):
     fake_parser.override = merge
     r = pdf_import.parse_pdf(statements.postfinance()[0], S)
     assert r["balance_check"] == "diff"
+
+
+def test_a_minus_sign_on_money_out_is_still_money_out(fake_parser):
+    def signed(page, obj):  # the real model sometimes copies the printed sign: "money_out": -23.40
+        for t in obj["transactions"]:
+            if t["money_out"]:
+                t["money_out"] = -t["money_out"]
+        return obj
+    fake_parser.override = signed
+    _check(statements.postfinance, "PostFinance")
 
 
 def test_missing_row_is_detected():

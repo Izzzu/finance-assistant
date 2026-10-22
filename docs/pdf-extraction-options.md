@@ -1,11 +1,13 @@
 # Reading statements without per-bank rules: options (October 2026)
 
-> **Outcome (built 2026-10-16; page reader replaced 2026-10-19).** The shipped reader differs
-> from the recommendation below:
-> - **pdfplumber** turns each page's text layer into lines of text, with each amount in a table
->   labelled by its column header. No OCR, no models. From 2026-10-16 to 2026-10-19 this step was
->   **Docling** (option B), which turned each page into Markdown. The comparison below shows why it
->   was replaced.
+> **Outcome (built 2026-10-16; page reader replaced 2026-10-19 and 2026-10-21).** The shipped
+> reader differs from the recommendation below:
+> - **PyMuPDF4LLM** (`app/pdf_pages.py`, since 2026-10-21) turns each page into Markdown, with
+>   tables kept as tables. Its small layout model runs locally; no OCR. Before that it was
+>   **pdfplumber** (2026-10-19 to 2026-10-21), with each amount labelled by its column header, and
+>   **Docling** (2026-10-16 to 2026-10-19). The comparisons below show why each was replaced.
+>   PyMuPDF4LLM is AGPL-3.0, so the app is AGPL-3.0 since then (the MIT requirement under "Goal"
+>   no longer applies).
 > - The **text model** (`qwen3:8b`, temperature 0, fixed seed) turns each page into JSON rows plus
 >   the opening and closing balance.
 > - **Generic checks** follow: every amount and running balance must be printed in the text
@@ -18,6 +20,48 @@
 >
 > The sections after the comparison are the analysis as written before the 2026-10-16 rebuild.
 > "Current approach" there means the old rule-based reader.
+
+## Reader switch: pdfplumber → PyMuPDF4LLM (2026-10-21)
+
+**Why.** pdfplumber didn't read some real statements well enough. PyMuPDF4LLM keeps tables as
+Markdown tables, which is what the AI needs: each amount in the column of its header.
+
+**The reader** (`app/pdf_pages.py`, the only module that knows the PDF library):
+
+- **Size:** about 210 MB of packages (PyMuPDF with its layout models 105 MB, onnxruntime 76 MB,
+  numpy, networkx), against 36 MB for pdfplumber.
+- **Speed and memory:** about 0.1 s per statement on an M3 Pro, 2.9 s for 40 pages; peak memory
+  about 450–540 MB, not growing with the number of pages. In the Azure image: 0.95 s including the
+  import, 261 MB.
+- **Telemetry:** ONNX Runtime, which runs the layout model, uploads usage events to
+  `mobile.events.data.microsoft.com` by default. Measured: one HTTPS connection per run with the
+  default, none with `ORT_DISABLE_TELEMETRY=1`. The module sets it before ONNX Runtime loads, and
+  the Dockerfile sets it too.
+- **License:** AGPL-3.0 (or Artifex's commercial license), so the app is AGPL-3.0.
+
+**Results.** Same live test as below (`uv run pytest -m live -s`, `qwen3:8b`, temperature 0, fixed
+seed), against pdfplumber's final check:
+
+| Statement | pdfplumber | PyMuPDF4LLM |
+|---|---|---|
+| PostFinance (DE) | 14/14 ✅ | 14/14 ✅ |
+| PostFinance (EN, real layout) | 5/5 ✅ | 0/5 ⚠️ |
+| Swisscard | 6/8 ⚠️ | 7/8 ⚠️ |
+| Wise (2 currencies) | 3/6 ⚠️ | 3/6 (balances follow) |
+| UNSEEN neo-bank | 8/8 ✅ | 8/8 ✅ |
+| UNSEEN cantonal bank | 7/7 ✅ | 7/7 ✅ |
+| UNSEEN credit card | 6/6 ✅ | 6/6 ✅ |
+| **Total** | 5/7, 49/54 rows | 4/7, 45/54 rows |
+
+- **PostFinance (EN):** the AI read every row and amount correctly but wrote the dates as `190926`
+  instead of `2026-09-19`, so every row was dropped as "without a date". The warnings show it.
+- **Cantonal bank:** first 2/7. The AI copied the printed minus sign into `money_out` (`-23.40`),
+  which turned expenses into income. Fixed generically: money in and out are read by their size,
+  the field says the direction. Then 7/7.
+- **Tried and dropped:** forcing `YYYY-MM-DD` with a pattern in the JSON schema. The AI then wrote
+  `1909-26-20` for 19.09.26: the same misreading squeezed into the shape. That can produce a valid
+  but wrong date without a warning, which is worse than a dropped row.
+- **Caveat:** one run on 7 synthetic statements. Real statements are the honest test.
 
 ## Reader comparison: Docling vs pdfplumber (2026-10-19)
 

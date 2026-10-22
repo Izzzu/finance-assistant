@@ -23,5 +23,8 @@ jobs:
         run: uv run pyright
       - name: Tests (statement reader for real, simulated AI; API & security; no-network)
         run: uv run pytest
-      - name: License check (no GPL/AGPL/SSPL dependencies)
-        run: uv run pip-licenses --from=mixed --partial-match --fail-on="GPL;AGPL;SSPL;Commons Clause"
+      - name: License check (only licenses an AGPL-3.0 app can include)
+        # pymupdf-layout's metadata says "Proprietary"; its license file says AGPL-3.0 or Artifex commercial.
+        run: >-
+          uv run pip-licenses --from=mixed --partial-match --ignore-packages pymupdf-layout
+          --fail-on="SSPL;Commons Clause;Proprietary;Non-Commercial;Noncommercial;(GPLv2)"

@@ -16,7 +16,7 @@ pyright runs in strict mode on the app, and CI fails on any type error.
 
 The automated tests cover:
 - parsing (Swiss amount and date formats)
-- the statement reader: pdfplumber runs for real, and a simulated AI gives the correct JSON or
+- the statement reader: the page reader (PyMuPDF4LLM) runs for real, and a simulated AI gives the correct JSON or
   makes typical mistakes on purpose (invented rows, made-up balances, merged rows, a failing page).
   The checks must catch every one of them.
 - categorizer with a simulated AI (rules, transfers, double-check, Ollama offline,

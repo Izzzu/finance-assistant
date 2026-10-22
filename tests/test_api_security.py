@@ -1,3 +1,4 @@
+import os
 import re
 import socket
 import time
@@ -95,6 +96,13 @@ def test_server_mode_allowlist_only_private(monkeypatch):
     llm.ensure_local("http://10.0.0.5:11434")
     with pytest.raises(llm.LLMError):
         llm.ensure_local("http://ollama.example.com:11434")  # public DNS names never allowed
+
+
+def test_pdf_reader_telemetry_is_off():
+    """ONNX Runtime (the PDF reader's layout model) uploads usage events to Microsoft from native code,
+    which the socket guard below can't see. Measured on 2026-10-21: off means no connection at all."""
+    import pdf_pages  # noqa: F401
+    assert os.environ["ORT_DISABLE_TELEMETRY"] == "1"
 
 
 def test_no_data_leaves_the_machine(client, fake_ecb, monkeypatch):
@@ -230,7 +238,7 @@ def test_postfinance_csv_scan_is_balance_checked(client):
 
 
 TECHNICAL = re.compile(
-    r"pdfplumber|\bllm\b|json|https?://|127\.0\.0\.1|localhost|qwen|traceback|exception|errno|urlopen|markdown", re.I)
+    r"pdfplumber|pymupdf|\bllm\b|json|https?://|127\.0\.0\.1|localhost|qwen|traceback|exception|errno|urlopen|markdown", re.I)
 
 
 def test_no_technical_details_reach_the_ui(client, monkeypatch, fake_parser):

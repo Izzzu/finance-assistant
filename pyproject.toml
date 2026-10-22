@@ -3,16 +3,16 @@ name = "local-accountant"
 version = "0.2.0"
 description = "Private personal-finance assistant: bank statements -> categorized reports, with a local AI only"
 readme = "README.md"
-license = "MIT"
+license = "AGPL-3.0-only"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi",
     "uvicorn",
     "python-multipart",
-    "pdfplumber",
     # Server mode only: per-user databases are saved to your own Blob Storage (MIT). Not used locally.
     "azure-storage-blob>=12.31.0",
     "azure-identity>=1.26.0",
+    "pymupdf4llm>=1.28.2",
 ]
 
 [dependency-groups]
@@ -22,6 +22,8 @@ dev = [
     "httpx",
     "pip-licenses",
     "pyright>=1.1.414",
+    # tests/reference_rules.py only: works out the right answers the simulated AI gives
+    "pdfplumber>=0.11.10",
 ]
 
 [tool.uv]

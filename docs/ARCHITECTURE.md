@@ -19,7 +19,7 @@ flowchart LR
             direction TB
             API["server.py<br/>JSON API + security checks<br/>(Host check, custom header)"]
             JOB["pipeline.py<br/>background scan job"]
-            PDF["pdf_import.py<br/>pdfplumber → local AI → JSON<br/>generic checks"]
+            PDF["pdf_import.py<br/>pdf_pages (PyMuPDF4LLM) → local AI → JSON<br/>generic checks"]
             CSV["importer.py<br/>CSV + shared date/amount parsing"]
             CAT["categorizer.py<br/>normalize → rules → transfers → LLM → To review"]
             REP["reports.py<br/>monthly · yearly · all time<br/>notes · Q&A · CSV export"]
@@ -53,7 +53,8 @@ flowchart LR
 |---|---|
 | `server.py` | Serves the UI and the JSON API. Security checks: validates the `Host` header (blocks DNS rebinding), requires a custom header on writes (blocks cross-site requests), and sets a strict Content-Security-Policy. `start.py` binds it to 127.0.0.1. In server mode it sits behind Easy Auth: every `/api` request needs the signed-in user's ID (`X-MS-CLIENT-PRINCIPAL-ID`) and works on that user's database only; `/api/status` never calls the AI, so page loads don't wake it. |
 | `storage.py` | Server mode only. A container's disk doesn't survive restarts, so each user database is downloaded from Blob Storage at start and saved back (whole file, versioned) shortly after each change. It assumes it's the only replica writing ([decided shortcuts](future-improvements.md)). |
-| `pdf_import.py` | Any bank, no per-bank rules. **pdfplumber** turns each page's own text layer into lines of text, with each amount in a table labelled by its column header (`[Money out] 87.35`). No models are needed for this. The **local AI** turns each page into JSON transactions. **Generic checks** follow: every amount must be printed in the PDF (otherwise the row is dropped), made-up balances are removed, and opening + movements = closing or the running balances must follow row by row. Scanned PDFs without a text layer are rejected (no OCR yet). |
+| `pdf_pages.py` | PDF → one Markdown text per page for the AI, with tables kept as tables so each amount is under its column header, plus the page's own text layer for the checks. **PyMuPDF4LLM** (AGPL-3.0) does this; its layout model runs on this computer. It's the only module that knows the PDF library, so swapping the library touches this file only. Scanned PDFs without a text layer are rejected (no OCR yet). |
+| `pdf_import.py` | Any bank, no per-bank rules. Gets each page from `pdf_pages.py`. The **local AI** turns each page into JSON transactions. **Generic checks** follow: every amount must be printed in the PDF (otherwise the row is dropped), made-up balances are removed, and opening + movements = closing or the running balances must follow row by row. |
 | `importer.py` | Imports CSV files (auto-detects encoding, delimiter, header and columns). Also holds the date and amount parsing shared with the PDF importer, e.g. `1'234.50` and `1 234,56`. |
 | `pipeline.py` | The background scan job. Each file goes through: parse → save (deduplicated) → convert to CHF → categorize. The UI polls it for per-file progress. Also re-runs a file's balance check after you correct a row. |
 | `categorizer.py` | Categorizes transactions: your rules (including ~40 starter Swiss merchants) first, then transfer pairing, then the local LLM. The LLM is asked twice ("double-check"); if its answers disagree, or confidence is below the threshold, the item goes To review. Remembering a rule never overwrites your manual choices. |
@@ -96,7 +97,7 @@ sequenceDiagram
     API-->>UI: job id
     loop each file
         J->>P: parse_pdf(bytes)
-        P->>P: pdfplumber: each page → text lines, amounts labelled by column
+        P->>P: pdf_pages: each page → Markdown, tables kept
         loop each page
             P->>L: page text → JSON rows + opening/closing balance
             L-->>P: rows

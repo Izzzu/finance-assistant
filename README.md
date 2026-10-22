@@ -105,6 +105,8 @@ Azure is in [`infra/`](infra/README.md).
 - [docs/future-improvements.md](docs/future-improvements.md): shortcuts the hosted app takes on purpose, and what to do if they stop being enough
 - [docs/pdf-extraction-options.md](docs/pdf-extraction-options.md): how the statement reader was chosen
 
-Released under the [MIT License](LICENSE). Exchange rates come from the European Central
+Licensed under [AGPL-3.0](LICENSE). Uses PyMuPDF4LLM (AGPL-3.0).
+
+Exchange rates come from the European Central
 Bank's euro foreign exchange reference rates; CHF cross rates are calculated by Local
 Accountant.

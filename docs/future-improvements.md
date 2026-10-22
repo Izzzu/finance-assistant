@@ -11,4 +11,5 @@ this size; the last column says what to do if that stops being true. Running the
 | **The home IP is assumed static.** | If it changes, the app answers 403 until `home_ip_cidrs` is updated and applied. | A script that updates it (Phase 3). |
 | **No network of its own (VNet).** | Outbound traffic from the containers isn't limited by the network. The app itself only calls Ollama and Blob Storage. | A VNet with NSG/UDR and private endpoints: about $20/month more, and a new environment. |
 | **Models are uploaded by hand.** | See [How to update the model](OPERATIONS.md#how-to-update-the-model-in-the-application). | |
+| **The PDF reader is AGPL-3.0** (PyMuPDF4LLM), so the app is AGPL-3.0 too. | Anyone who gets the app, or uses it over the network, can get its source under the same license. | To relicense the app's own code (MIT, Apache-2.0, commercial): replace the library in `app/pdf_pages.py` with a permissively licensed one, or buy Artifex's commercial license. |
 | **No tracing yet.** | Timings come from the console logs in Log Analytics. | OpenTelemetry spans for each scan step, such as starting the AI (Phase 3). |
