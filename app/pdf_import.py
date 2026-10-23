@@ -56,7 +56,9 @@ transactions as JSON.
   column) is its own transaction, EVEN IF ITS DATE CELL IS EMPTY - an empty date only means "same day as
   the row above". Never merge two rows: a transaction has money_in OR money_out, never both.
 - A description often spans several lines within one row: join those lines.
-- date: YYYY-MM-DD. If there is a Value / Valuta column, use that date. On credit-card statements use the
+- date: always YYYY-MM-DD with a four-digit year, whatever format the statement prints, e.g. 19.09.26 ->
+  2026-09-19, 3 Sep 2026 -> 2026-09-03. Never copy the printed format or leave out the dashes.
+  If there is a Value / Valuta column, use that date. On credit-card statements use the
   transaction (purchase) date. If a row has no date printed, use the previous row's date.
 - money_in / money_out: positive numbers, exactly as printed. Salary, refunds, money received and card
   payments received are money_in; purchases and payments are money_out. On credit-card statements purchases
