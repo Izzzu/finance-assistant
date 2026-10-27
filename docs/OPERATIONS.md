@@ -46,3 +46,25 @@ downloads a model itself: you test it on your Mac and upload exactly that copy.
 Old models stay on the share: Ollama can't clean up a read-only share. To free the space, delete
 the old model's manifest (`manifests/registry.ollama.ai/library/<name>/<tag>`) and any blob that
 no other manifest still lists, using `az storage file delete`.
+
+## What happens to deleted data
+
+**In the app, a delete is final.** Deleted rows are overwritten in the database file (SQLite
+`secure_delete`), and the hosted app also rewrites each database when it starts (`VACUUM`), so
+older leftovers go too. There's no undo in the app.
+
+**In Blob Storage, old copies are soft-deleted on a schedule.** Every save of a user's database
+keeps the previous copy as a version:
+
+1. **Restorable for 14 days** (`old_versions_days`): after that, the lifecycle rule
+   `expire-old-versions` deletes the version. Azure runs it about once a day.
+2. **Soft delete keeps it 14 more days**, then Azure purges it. "Delete my data" in the app works
+   the same way: the current copy becomes an old one.
+
+So anything deleted or overwritten is gone from Azure within about four weeks. **Nobody can delete
+versions sooner by hand:** that needs Storage Blob Data Owner, which neither you nor the app gets,
+so a compromised app can't wipe the history either. To keep a shorter or longer history, change
+`old_versions_days` in `prod.auto.tfvars` and apply.
+
+To restore an old copy within those 14 days: in the portal, open the storage account → container
+`userdata` → `users/<object id>/finance.db` → **Versions**, and make the one you want current.

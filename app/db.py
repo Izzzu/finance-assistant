@@ -175,6 +175,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path or db_path()), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not left in the file's free space
     return conn
 
 
@@ -195,6 +196,17 @@ def db(path: Path | None = None) -> Generator[sqlite3.Connection, None, None]:
         if conn.total_changes:
             for hook in _on_change:
                 hook(p)
+    finally:
+        conn.close()
+
+
+def compact(path: Path) -> None:
+    """Rewrite a database from scratch (VACUUM). Rows deleted before secure_delete leave their text in
+    unused space: on free pages, but also inside pages still in use, so there's no cheap test for it."""
+    conn = connect(path)
+    try:
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # into the main file now, and empty the -wal file
     finally:
         conn.close()
 
@@ -299,6 +311,14 @@ def _migrate(c: sqlite3.Connection) -> None:
 # Server mode: the AI is shared infrastructure, so these come from the environment and users can't change them.
 SERVER_SETTINGS = {"llm_url": "LOCAL_ACCOUNTANT_LLM_URL", "llm_model": "LOCAL_ACCOUNTANT_LLM_MODEL",
                    "parser_model": "LOCAL_ACCOUNTANT_PARSER_MODEL"}
+
+
+def forget_unused_merchants(conn: sqlite3.Connection) -> None:
+    """Drop the AI's remembered answers (llm_cache) for merchants no transaction has any more, so
+    deleting a statement also removes the merchant names that came with it. Same key as in
+    categorizer: "<merchant_key>|in" or "|out"."""
+    conn.execute("DELETE FROM llm_cache WHERE key NOT IN (SELECT merchant_key || '|' || "
+                 "CASE WHEN amount > 0 THEN 'in' ELSE 'out' END FROM transactions WHERE merchant_key IS NOT NULL)")
 
 
 def get_settings(conn: sqlite3.Connection) -> Settings:

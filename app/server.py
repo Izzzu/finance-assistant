@@ -426,7 +426,8 @@ def imports() -> list[JSON]:
 @app.delete("/api/imports/{iid}")
 def delete_import(iid: int) -> JSON:
     with conn() as c:
-        c.execute("DELETE FROM imports WHERE id=?", (iid,))
+        c.execute("DELETE FROM imports WHERE id=?", (iid,))  # its transactions go with it (ON DELETE CASCADE)
+        db.forget_unused_merchants(c)
     return {"ok": True}
 
 
@@ -490,6 +491,7 @@ def delete_transaction(tid: int) -> JSON:
         if not t:
             raise HTTPException(404, "Unknown transaction")
         c.execute("DELETE FROM transactions WHERE id=?", (tid,))
+        db.forget_unused_merchants(c)
         pipeline.recheck(c, t["import_id"], delta=-t["amount"])
         return {"ok": True, "import": _import_status(c, t["import_id"])}
 

@@ -88,3 +88,13 @@ variable "parser_model" {
   type        = string
   default     = "qwen3:8b"
 }
+
+variable "old_versions_days" {
+  description = "Days an overwritten or deleted copy of a user database stays restorable, before Azure deletes it (then soft delete keeps it 14 more days). Nobody can delete versions by hand: that needs Storage Blob Data Owner, which nobody gets."
+  type        = number
+  default     = 14
+  validation {
+    condition     = var.old_versions_days >= 1
+    error_message = "Keep at least one day of history."
+  }
+}

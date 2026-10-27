@@ -135,7 +135,8 @@ class Sync:
             self._save_due()
 
     def load_all(self) -> None:
-        """Bring every user's saved database to the local disk and upgrade it if the app is newer."""
+        """Bring every user's saved database to the local disk, upgrade it if the app is newer, and
+        compact it, saving it again: an older copy can still hold deleted rows in unused space."""
         for name in self.store.names(PREFIX):
             parts = name.split("/")
             if len(parts) != 3 or parts[2] != "finance.db":
@@ -148,6 +149,8 @@ class Sync:
             write_local(path, self.store.get(name))
             db.forget(path)
             db.ensure(path)
+            db.compact(path)
+            self.save_soon(path)
 
     def save_soon(self, path: Path) -> None:
         if db.users_dir() not in path.parents:
@@ -175,7 +178,8 @@ class Sync:
         self._save_due(everything=True)
 
     def delete(self, path: Path) -> None:
-        """Remove a user's database here and in Blob Storage (versions stay until soft delete purges them)."""
+        """Remove a user's database here and in Blob Storage. Its older versions stay until the
+        lifecycle rule deletes them (old_versions_days) and soft delete purges them after that."""
         with self._mu:
             self._pending.pop(path, None)
         self.store.delete(blob_name(path))

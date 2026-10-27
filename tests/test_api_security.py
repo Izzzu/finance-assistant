@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+import db
 import fx
 import llm
 import statements
@@ -50,6 +51,17 @@ def test_full_flow(client):
     imp = client.get("/api/imports").json()
     client.delete("/api/imports/%d" % imp[0]["id"], headers=H)
     assert len(client.get("/api/imports").json()) == 2
+
+
+def test_deleting_statements_also_removes_their_merchants(client):
+    _scan(client)
+    with db.db() as c:
+        assert c.execute("SELECT COUNT(*) FROM llm_cache").fetchone()[0] > 0  # the AI's answers, remembered
+    for imp in client.get("/api/imports").json():
+        assert client.delete("/api/imports/%d" % imp["id"], headers=H).status_code == 200
+    with db.db() as c:
+        assert c.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM llm_cache").fetchone()[0] == 0
 
 
 def test_foreign_host_is_rejected(client):

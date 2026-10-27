@@ -62,6 +62,46 @@ def test_a_change_is_saved_soon(sync, store, monkeypatch):
     assert _wait(lambda: b"kafi" in store.get("users/%s/finance.db" % A))
 
 
+def _with_deleted_row(path):
+    """A database whose deleted row is still in the file, as SQLite leaves it without secure_delete."""
+    c = sqlite3.connect(path)
+    c.executescript("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT); CREATE TABLE scratch(x TEXT);")
+    c.execute("INSERT INTO scratch VALUES(?)", ("MIGROS-SECRET-" + "x" * 5000,))
+    c.commit()
+    c.execute("DELETE FROM scratch")
+    c.commit()
+    c.close()
+    assert b"MIGROS-SECRET" in path.read_bytes()
+
+
+def test_deleting_overwrites_the_row(tmp_path):
+    _with_deleted_row(tmp_path / "plain.db")  # without secure_delete the text stays (checked inside)
+    path = tmp_path / "app.db"
+    c = db.connect(path)
+    c.execute("CREATE TABLE t(x TEXT)")
+    c.execute("INSERT INTO t VALUES(?)", ("MIGROS-SECRET-" + "x" * 5000,))
+    c.commit()
+    c.execute("DELETE FROM t")
+    c.commit()
+    c.close()
+    assert b"MIGROS-SECRET" not in path.read_bytes()
+
+
+def test_a_saved_copy_with_deleted_rows_is_compacted_and_saved_again(store, tmp_path):
+    src = tmp_path / "old.db"
+    _with_deleted_row(src)
+    name = "users/%s/finance.db" % A
+    store.put(name, src.read_bytes())
+    s = storage.Sync(store, debounce=0.05, retry=0.05)
+    s.start()
+    try:
+        assert _wait(s.ready.is_set)
+        assert b"MIGROS-SECRET" not in db.user_db_path(A).read_bytes()
+        assert _wait(lambda: b"MIGROS-SECRET" not in store.get(name))
+    finally:
+        s.stop()
+
+
 def test_saved_databases_come_back_on_start(store, tmp_path):
     src = tmp_path / "old.db"
     with sqlite3.connect(src) as c:  # an older database without the app's newer columns and rows

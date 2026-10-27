@@ -43,8 +43,8 @@ resource "azurerm_storage_management_policy" "userdata" {
       prefix_match = ["userdata/users/"]
     }
     actions {
-      version {
-        delete_after_days_since_creation = 90
+      version { # an overwritten or deleted copy: restorable this long, then soft delete keeps it 14 more days
+        delete_after_days_since_creation = var.old_versions_days
       }
     }
   }
