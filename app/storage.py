@@ -136,7 +136,8 @@ class Sync:
 
     def load_all(self) -> None:
         """Bring every user's saved database to the local disk, upgrade it if the app is newer, and
-        compact it, saving it again: an older copy can still hold deleted rows in unused space."""
+        clean it up, saving it again: an older copy can still hold deleted rows in unused space, or
+        the AI's answers for merchants whose transactions were deleted."""
         for name in self.store.names(PREFIX):
             parts = name.split("/")
             if len(parts) != 3 or parts[2] != "finance.db":
@@ -149,6 +150,8 @@ class Sync:
             write_local(path, self.store.get(name))
             db.forget(path)
             db.ensure(path)
+            with db.db(path) as c:
+                db.forget_unused_merchants(c)
             db.compact(path)
             self.save_soon(path)
 

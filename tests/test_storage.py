@@ -102,6 +102,27 @@ def test_a_saved_copy_with_deleted_rows_is_compacted_and_saved_again(store, tmp_
         s.stop()
 
 
+def test_merchants_without_transactions_are_forgotten_on_start(store, tmp_path):
+    db.data_dir().mkdir(parents=True, exist_ok=True)
+    src = db.ensure(tmp_path / "old.db")  # files deleted before the cleanup existed left the AI's answers
+    with db.db(src) as c:
+        c.execute("INSERT INTO transactions(date, description, amount, currency, merchant_key, hash) "
+                  "VALUES('2026-09-03', 'KAFI ZURICH', -5.0, 'CHF', 'kafi', 'h1')")
+        c.executemany("INSERT INTO llm_cache(key, merchant, category_id, confidence) VALUES(?, ?, 1, 0.9)",
+                      [("kafi|out", "Kafi"), ("gone|out", "GONE-MERCHANT")])
+    name = "users/%s/finance.db" % A
+    store.put(name, db.snapshot(src))
+    s = storage.Sync(store, debounce=0.05, retry=0.05)
+    s.start()
+    try:
+        assert _wait(s.ready.is_set)
+        with db.db(db.user_db_path(A)) as c:
+            assert [r[0] for r in c.execute("SELECT key FROM llm_cache")] == ["kafi|out"]  # still has a transaction
+        assert _wait(lambda: b"GONE-MERCHANT" not in store.get(name))
+    finally:
+        s.stop()
+
+
 def test_saved_databases_come_back_on_start(store, tmp_path):
     src = tmp_path / "old.db"
     with sqlite3.connect(src) as c:  # an older database without the app's newer columns and rows
