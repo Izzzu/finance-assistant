@@ -40,6 +40,18 @@ resource "azuread_app_role_assignment" "me" {
   resource_object_id  = azuread_service_principal.app.object_id
 }
 
+data "azuread_service_principal" "msgraph" {
+  client_id = "00000003-0000-0000-c000-000000000000" # Microsoft Graph
+}
+
+# Consent to the sign-in permissions for everyone in the tenant. Guests can't consent themselves,
+# so without this an invitee sees "Need admin approval".
+resource "azuread_service_principal_delegated_permission_grant" "sign_in" {
+  service_principal_object_id          = azuread_service_principal.app.object_id
+  resource_service_principal_object_id = data.azuread_service_principal.msgraph.object_id
+  claim_values                         = ["openid", "profile", "email"]
+}
+
 # Each invitee gets an email from Microsoft. Keys are names (e.g. "partner"), so emails don't appear in plans.
 resource "azuread_invitation" "household" {
   for_each           = nonsensitive(toset(keys(var.invitees)))
