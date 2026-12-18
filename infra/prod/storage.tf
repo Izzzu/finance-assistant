@@ -90,7 +90,7 @@ resource "azurerm_storage_account" "models" {
 resource "azurerm_storage_share" "models" {
   name               = "models"
   storage_account_id = azurerm_storage_account.models.id
-  quota              = 10 # GB; qwen3:8b is 5.2 GB
+  quota              = 15 # GB; qwen3:14b is about 9.3 GB
 }
 
 resource "azurerm_container_app_environment_storage" "models" {

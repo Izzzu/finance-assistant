@@ -178,12 +178,12 @@ def test_warm_up_waits_until_the_ai_answers(monkeypatch):
         tries.append(url)
         if len(tries) < 3:
             raise llm.LLMError("not reachable yet", "unreachable")
-        return ["qwen3:8b"]
+        return ["qwen3:14b"]
 
     monkeypatch.setattr(llm, "list_models", models)
     monkeypatch.setattr(llm, "_post", lambda url, path, body, timeout: posts.append((path, body)) or {})
-    llm.warm_up({"llm_url": "http://ollama"}, "qwen3:8b", 60, sleep=lambda s: None)
-    assert len(tries) == 3 and posts == [("/api/generate", {"model": "qwen3:8b", "prompt": "", "keep_alive": "30m",
+    llm.warm_up({"llm_url": "http://ollama"}, "qwen3:14b", 60, sleep=lambda s: None)
+    assert len(tries) == 3 and posts == [("/api/generate", {"model": "qwen3:14b", "prompt": "", "keep_alive": "30m",
                                                             "options": {"num_ctx": llm.SERVER_NUM_CTX}})]
 
 
@@ -193,7 +193,7 @@ def test_server_mode_loads_the_model_once(monkeypatch, options):
     monkeypatch.setenv("LOCAL_ACCOUNTANT_MODE", "server")
     sent = []
     monkeypatch.setattr(llm, "_post", lambda url, path, body, timeout: sent.append(body) or {"message": {}})
-    llm.chat({"llm_url": "http://ollama", "llm_model": "qwen3:8b"}, [], options=options)
+    llm.chat({"llm_url": "http://ollama", "llm_model": "qwen3:14b"}, [], options=options)
     assert sent[0]["options"]["num_ctx"] == llm.SERVER_NUM_CTX
 
 
@@ -202,5 +202,5 @@ def test_warm_up_gives_up_with_a_plain_message(monkeypatch):
         raise llm.LLMError("Local LLM not reachable at http://ollama", "unreachable")
     monkeypatch.setattr(llm, "list_models", down)
     with pytest.raises(llm.LLMError) as e:
-        llm.warm_up({"llm_url": "http://ollama"}, "qwen3:8b", 0, sleep=lambda s: None)
+        llm.warm_up({"llm_url": "http://ollama"}, "qwen3:14b", 0, sleep=lambda s: None)
     assert e.value.kind == "starting" and "try again" in e.value.user_message

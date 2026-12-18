@@ -17,10 +17,10 @@ yearly reports of where your money went. An AI that runs **on your own computer*
 ## Run it locally
 
 You need [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com), plus about
-6 GB of free RAM and 6 GB of disk, almost all of it for the AI model. Pull the default model once:
+10 GB of free RAM and 10 GB of disk, almost all of it for the AI model. Pull the default model once:
 
 ```bash
-ollama pull qwen3:8b
+ollama pull qwen3:14b
 ```
 
 Then start the app:
@@ -48,8 +48,8 @@ These are set in **Settings** in the app:
 | Setting | Default | Notes |
 |---|---|---|
 | LLM URL | `http://127.0.0.1:11434` | Must be local. Non-local hosts are refused. |
-| Model for categories & notes | `qwen3:8b` | Any model you have in Ollama |
-| Model for reading statements | `qwen3:8b` | Turns each statement page into transactions. About 20–40 s per page with an 8B model. |
+| Model for categories & notes | `qwen3:14b` | Any model you have in Ollama |
+| Model for reading statements | `qwen3:14b` | Turns each statement page into transactions. Tens of seconds per page; larger models are slower. |
 | Confidence threshold | `0.8` | Below this, a transaction is marked To review |
 | Double-check AI answers | on | Asks the model twice; disagreement → To review. About 2× slower on first scans. |
 | Main currency | `CHF` | |

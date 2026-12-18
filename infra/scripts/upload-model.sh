@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Upload one Ollama model from this computer to the "models" file share (Phase 2), e.g.:
-#   infra/scripts/upload-model.sh qwen3:8b
+#   infra/scripts/upload-model.sh qwen3:14b
 # Only that model's manifest and the files it lists are sent, so Azure runs exactly the model you
 # tested and never downloads anything itself. Files already there with the same size are skipped.
 set -euo pipefail
 
-model="${1:-qwen3:8b}"
+model="${1:-qwen3:14b}"
 name="${model%%:*}"
 tag="${model#*:}"
 src="${OLLAMA_MODELS:-$HOME/.ollama/models}"

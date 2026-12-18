@@ -6,5 +6,5 @@ alert_email     = "you@example.com"                      # where alerts go
 deploy_apps     = false                                  # stage 1 first; see infra/README.md
 # app_image     = "<registry>.azurecr.io/local-accountant:<tag>"
 # invitees      = { partner = "name@example.com" }      # sends them an invitation email
-# llm_model     = "qwen3:8b"                             # must be on the models share (docs/OPERATIONS.md)
-# parser_model  = "qwen3:8b"
+# llm_model     = "qwen3:14b"                            # must be on the models share (docs/OPERATIONS.md)
+# parser_model  = "qwen3:14b"

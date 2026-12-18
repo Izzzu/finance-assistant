@@ -23,7 +23,7 @@ from importer import parse_amount
 from pdf_pages import FORMAT, Page, read_pages
 from textutil import last4
 
-DEFAULT_PARSER_MODEL = "qwen3:8b"
+DEFAULT_PARSER_MODEL = "qwen3:14b"
 log = logging.getLogger("local_accountant.pdf")
 
 SCHEMA: JSON = {
@@ -60,7 +60,7 @@ transactions as JSON.
   2026-09-19, 3 Sep 2026 -> 2026-09-03. Never copy the printed format or leave out the dashes.
   If there is a Value / Valuta column, use that date. On credit-card statements use the
   transaction (purchase) date. If a row has no date printed, use the previous row's date.
-- money_in / money_out: positive numbers, exactly as printed. Salary, refunds, money received and card
+- money_in / money_out: positive numbers, exactly as printed, and can also be marked as Debit/Credit. Salary, refunds, money received and card
   payments received are money_in; purchases and payments are money_out. On credit-card statements purchases
   are money_out, and amounts marked CR / credit / payment received are money_in.
 - balance: the running balance printed on that row, else null. currency: the row's currency, else null.

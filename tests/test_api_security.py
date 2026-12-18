@@ -16,7 +16,7 @@ H = {"x-local-accountant": "1"}
 @pytest.fixture
 def client(data_dir, fake_llm, fake_ecb, monkeypatch):
     monkeypatch.setenv("LOCAL_ACCOUNTANT_ALLOWED_HOSTS", "testserver")
-    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:8b"])
+    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:14b"])
     from fastapi.testclient import TestClient
     import server
     with TestClient(server.app) as c:
@@ -259,13 +259,13 @@ def test_no_technical_details_reach_the_ui(client, monkeypatch, fake_parser):
     import reports
     from fastapi.testclient import TestClient
     import server
-    settings = {"llm_url": "http://127.0.0.1:11434", "llm_model": "qwen3:8b", "parser_model": "qwen3:8b"}
+    settings = {"llm_url": "http://127.0.0.1:11434", "llm_model": "qwen3:14b", "parser_model": "qwen3:14b"}
     shown: list[str] = []
 
     # 1. scan progress texts and page warnings
     def page2_fails(page, obj):
         if page.number == 2:
-            raise llm.LLMError("Local model answer was cut off; invalid JSON from qwen3:8b", "cut_off")
+            raise llm.LLMError("Local model answer was cut off; invalid JSON from qwen3:14b", "cut_off")
         return obj
     fake_parser.override = page2_fails
     r = pdf_import.parse_pdf(statements.wise()[0], settings, progress=lambda p, n, stage: shown.append(stage))

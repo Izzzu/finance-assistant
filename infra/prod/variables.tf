@@ -80,13 +80,13 @@ variable "invitees" {
 variable "llm_model" {
   description = "Ollama model for categories, notes and questions. It must be on the models share (infra/scripts/upload-model.sh)."
   type        = string
-  default     = "qwen3:8b"
+  default     = "qwen3:14b"
 }
 
 variable "parser_model" {
   description = "Ollama model for reading statements. Usually the same as llm_model."
   type        = string
-  default     = "qwen3:8b"
+  default     = "qwen3:14b"
 }
 
 variable "old_versions_days" {

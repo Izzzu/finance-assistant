@@ -41,7 +41,7 @@ def env(tmp_path, monkeypatch, fake_llm, fake_ecb):
     monkeypatch.setenv("LOCAL_ACCOUNTANT_STORAGE_DIR", str(tmp_path / "blobs"))
     monkeypatch.setenv("LOCAL_ACCOUNTANT_ALLOWED_HOSTS", "testserver")
     monkeypatch.setenv("LOCAL_ACCOUNTANT_LLM_URL", "http://ollama:11434")
-    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:8b"])
+    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:14b"])
     monkeypatch.setattr(llm, "warm_up", lambda *a, **k: None)  # no AI to wake in tests
     return tmp_path
 
@@ -111,7 +111,7 @@ def test_each_user_sees_only_their_own_data(client, env):
 
 def test_the_header_means_nothing_in_local_mode(data_dir, fake_llm, monkeypatch):
     monkeypatch.setenv("LOCAL_ACCOUNTANT_ALLOWED_HOSTS", "testserver")
-    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:8b"])
+    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:14b"])
     from fastapi.testclient import TestClient
     import server
     with TestClient(server.app) as c:

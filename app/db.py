@@ -101,8 +101,8 @@ STARTER_RULES = [
 
 DEFAULT_SETTINGS = {
     "llm_url": "http://127.0.0.1:11434",
-    "llm_model": "qwen3:8b",      # categorizing, notes, Q&A
-    "parser_model": "qwen3:8b",   # turning statement PDFs into transactions
+    "llm_model": "qwen3:14b",     # categorizing, notes, Q&A
+    "parser_model": "qwen3:14b",  # turning statement PDFs into transactions
     "confidence_threshold": "0.8",
     "currency": "CHF",
     "fx_download": "1",

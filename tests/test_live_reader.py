@@ -1,6 +1,6 @@
 """LIVE: the real statement reader (page reader + your local Ollama model) on all synthetic statements.
 
-    uv run pytest -m live -s        # needs Ollama running with the parser model (default qwen3:8b)
+    uv run pytest -m live -s        # needs Ollama running with the parser model (default qwen3:14b)
 
 Prints, per statement, how many rows were found correctly and whether the statement's own balances
 confirm them. Three layouts have never been seen by anyone tuning this app.

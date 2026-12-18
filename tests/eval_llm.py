@@ -1,6 +1,6 @@
 """Accuracy evaluation of the REAL local model (not part of the automated test run).
 
-    .venv/bin/python tests/eval_llm.py            # uses the model from Settings (default qwen3:8b)
+    .venv/bin/python tests/eval_llm.py            # uses the model from Settings (default qwen3:14b)
     .venv/bin/python tests/eval_llm.py llama3.1:8b-instruct-q8_0
     .venv/bin/python tests/eval_llm.py --ai-only --no-double-check   # the raw model, no starter rules
 

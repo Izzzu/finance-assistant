@@ -9,7 +9,7 @@ import pdf_import
 import statements
 import unseen_layouts
 
-S = {"llm_url": "http://127.0.0.1:11434", "llm_model": "qwen3:8b", "parser_model": "qwen3:8b"}
+S = {"llm_url": "http://127.0.0.1:11434", "llm_model": "qwen3:14b", "parser_model": "qwen3:14b"}
 
 
 def _check(fn, bank):

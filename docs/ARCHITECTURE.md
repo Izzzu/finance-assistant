@@ -28,7 +28,7 @@ flowchart LR
         end
 
         DB[("SQLite<br/>data/finance.db<br/>owner-only permissions")]
-        OLL["Ollama<br/>qwen3:8b<br/>127.0.0.1:11434"]
+        OLL["Ollama<br/>qwen3:14b<br/>127.0.0.1:11434"]
     end
 
     ECB["ECB public<br/>reference-rate file"]
