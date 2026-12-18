@@ -223,7 +223,7 @@ def ingest(conn: sqlite3.Connection, name: str, data: bytes, settings: Settings,
            progress: Callable[[str], None] | None = None) -> IngestResult:
     """Parse one file and store its transactions. Returns the file status for the UI.
 
-    progress(text) is called with what's happening, e.g. "AI reading page 2/3".
+    progress(text) is called with what's happening, e.g. "The AI is reading the statement…".
     """
     main = settings.get("currency", "CHF")
     if data[:5] == b"%PDF-":

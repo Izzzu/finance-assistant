@@ -1,7 +1,7 @@
 """Bank and credit-card statement PDFs -> transactions, for any layout. No bank-specific rules.
 
   1. pdf_pages reads the PDF's own text layer -> each page as Markdown, with tables as Markdown tables
-  2. a local LLM (Ollama) turns each page into JSON transactions
+  2. a local LLM (Ollama) turns the whole statement, in one call, into JSON transactions
   3. generic checks, the same for every bank:
      - every amount must be printed in the PDF's text layer (rows the PDF doesn't contain are dropped)
      - opening + movements = closing, or each running balance follows from the row before
@@ -18,13 +18,22 @@ from collections.abc import Callable, Sequence
 from typing import TypedDict
 
 import llm
-from domain import JSON, BalanceCheck, ReadResult, Settings, StatementTxn
+from domain import JSON, BalanceCheck, ReadError, ReadResult, Settings, StatementTxn
 from importer import parse_amount
-from pdf_pages import FORMAT, Page, read_pages
+from pdf_pages import FORMAT, read_pages
 from textutil import last4
 
 DEFAULT_PARSER_MODEL = "qwen3:14b"
 log = logging.getLogger("local_accountant.pdf")
+
+# The whole statement goes to the model in one call, so a transaction split across a page break or
+# over several lines is never cut between calls. Everything has to fit the context window the hosted
+# GPU is pinned to (llm.SERVER_NUM_CTX): Ollama silently drops the start of a prompt that doesn't
+# fit, which would lose transactions, so a statement whose Markdown is too long is refused instead.
+PARSER_NUM_PREDICT = 8000  # tokens kept for the JSON answer (a cut-off answer is a visible error)
+# Keep prompt + answer inside the context. At ~3 characters per token for dense tables and numbers,
+# and leaving ~2000 characters for the instructions:
+MAX_CONTENT_CHARS = (llm.SERVER_NUM_CTX - PARSER_NUM_PREDICT) * 3 - 2000  # ≈ 23k characters
 
 SCHEMA: JSON = {
     "type": "object", "required": ["statement", "transactions"],
@@ -50,12 +59,13 @@ SCHEMA: JSON = {
                 "currency": {"type": ["string", "null"]}}}}},
 }
 
-INSTRUCTIONS = """You read one page of a bank or credit-card statement (%s) and return its
-transactions as JSON.
+INSTRUCTIONS = """You read a whole bank or credit-card statement (%s), which may run across several
+pages, and return all of its transactions as JSON.
 - One entry per transaction. Every table row that has an amount (in a credit, debit, in, out or amount
   column) is its own transaction, EVEN IF ITS DATE CELL IS EMPTY - an empty date only means "same day as
   the row above". Never merge two rows: a transaction has money_in OR money_out, never both.
-- A description often spans several lines within one row: join those lines.
+- A description often spans several lines, and a single transaction may be split across a page break:
+  join those lines into one transaction, never two.
 - date: always YYYY-MM-DD with a four-digit year, whatever format the statement prints, e.g. 19.09.26 ->
   2026-09-19, 3 Sep 2026 -> 2026-09-03. Never copy the printed format or leave out the dashes.
   If there is a Value / Valuta column, use that date. On credit-card statements use the
@@ -65,15 +75,15 @@ transactions as JSON.
   are money_out, and amounts marked CR / credit / payment received are money_in.
 - balance: the running balance printed on that row, else null. currency: the row's currency, else null.
 - Opening/previous balance, closing/new balance, carried/brought forward lines, totals and summaries are NOT
-  transactions. Put opening and closing balance into "statement" if the page shows them.
+  transactions. Put opening and closing balance into "statement" if the statement shows them.
 - statement.bank: the bank or card issuer's name. statement_type: credit_card or bank_account.
-- Copy digits exactly. Never invent anything. If the page has no transactions, return an empty list.""" % FORMAT
+- Copy digits exactly. Never invent anything. If there are no transactions, return an empty list.""" % FORMAT
 
 NUM_RE = re.compile(r"\d{1,3}(?:[ '’, ]\d{3})+[.,]\d{2}|\d+[.,]\d{2}")
 
 
 class PageTrace(TypedDict):
-    """What happened on one page (shown by `start.py --read`)."""
+    """What the AI was shown and answered (shown by `start.py --read`); `page` is the page count."""
     page: int
     content: str
     answer: str | None
@@ -92,14 +102,15 @@ Progress = Callable[[int, int, str], None]
 
 # ------------------------------------------------------------------ 2. LLM -> JSON
 
-def llm_page(settings: Settings, page: Page, n_pages: int, last_date: str | None) -> str:
-    """Ask the local model for one page's transactions. Returns the model's raw JSON text."""
-    hint = " The last transaction date on the previous page was %s." % last_date if last_date else ""
-    prompt = "%s\n\nThis is page %d of %d.%s\n\n----- PAGE -----\n%s" % (
-        INSTRUCTIONS, page.number, n_pages, hint, page.content[:20000])
+def llm_statement(settings: Settings, markdown: str, n_pages: int) -> str:
+    """Ask the local model for the whole statement's transactions in one call. Returns raw JSON text."""
+    pages = "" if n_pages <= 1 else (
+        " The statement has %d pages, separated by '----- PAGE n -----' markers; return the "
+        "transactions from every page, in order." % n_pages)
+    prompt = "%s%s\n\n----- STATEMENT -----\n%s" % (INSTRUCTIONS, pages, markdown)
     return llm.chat(settings, [{"role": "user", "content": prompt}], SCHEMA, timeout=900,
                     model=settings.get("parser_model") or DEFAULT_PARSER_MODEL,
-                    options={"num_ctx": 16384, "num_predict": 6000})
+                    options={"num_ctx": llm.SERVER_NUM_CTX, "num_predict": PARSER_NUM_PREDICT})
 
 
 def _iso(s: object) -> str | None:
@@ -208,61 +219,62 @@ def parse_pdf(data: bytes, settings: Settings, default_currency: str = "CHF", pr
     full_text = "\n".join(p.text for p in pages)
     warnings: list[str] = []
     out: list[StatementTxn] = []
-    bank_name: str | None = None
-    statement_currency: str | None = None
-    is_credit_card = False
-    opening: float | None = None
-    closing: float | None = None
-    last_date: str | None = None
     printed = text_numbers(full_text)  # every amount printed anywhere in the PDF
 
-    for page in pages:
-        step(page.number, "Reading page %d of %d…" % (page.number, n))
-        try:
-            answer = llm_page(settings, page, n, last_date)
-            obj: JSON = json.loads(answer)
-        except (llm.LLMError, ValueError) as e:
-            if isinstance(e, llm.LLMError) and e.kind in ("unreachable", "refused"):
-                raise
-            log.warning("page %d of a statement could not be read: %s", page.number, e)
-            warnings.append("Page %d couldn't be read, so its transactions may be missing." % page.number)
-            if trace is not None:
-                trace.append(PageTrace(page=page.number, content=page.content, answer=None, error=str(e)))
-            continue
+    # One call for the whole statement: pages joined with markers, so a row split across a page break
+    # stays together. Refuse a statement too long to fit the context rather than lose its tail.
+    markdown = "\n\n".join(
+        p.content if n == 1 else "----- PAGE %d -----\n%s" % (p.number, p.content) for p in pages)
+    if len(markdown) > MAX_CONTENT_CHARS:
+        raise ReadError(
+            "This statement is too long to read in one go (%d pages, %d characters; the limit is about "
+            "%d). Please split it into shorter statements and upload them separately."
+            % (n, len(markdown), MAX_CONTENT_CHARS))
+
+    step(n, "The AI is reading the statement…")
+    try:
+        answer = llm_statement(settings, markdown, n)
+        obj: JSON = json.loads(answer)
+    except llm.LLMError:
         if trace is not None:
-            trace.append(PageTrace(page=page.number, content=page.content, answer=answer, error=None))
+            trace.append(PageTrace(page=n, content=markdown, answer=None, error="the local AI failed"))
+        raise
+    except ValueError as e:  # the model's answer wasn't valid JSON
+        if trace is not None:
+            trace.append(PageTrace(page=n, content=markdown, answer=None, error=str(e)))
+        raise llm.LLMError("the statement parser returned invalid JSON: %s" % e, "invalid") from e
+    if trace is not None:
+        trace.append(PageTrace(page=n, content=markdown, answer=answer, error=None))
 
-        st: JSON = obj.get("statement") or {}
-        bank_name = bank_name or (_text(st.get("bank")).strip()[:40] or None)
-        is_credit_card = is_credit_card or st.get("statement_type") == "credit_card"
-        statement_currency = statement_currency or (_text(st.get("currency")).upper()[:3] or None)
-        if opening is None:
-            opening = _num(st.get("opening_balance"))
-        closing = _num(st.get("closing_balance")) if _num(st.get("closing_balance")) is not None else closing
+    st: JSON = obj.get("statement") or {}
+    bank_name: str | None = _text(st.get("bank")).strip()[:40] or None
+    is_credit_card = st.get("statement_type") == "credit_card"
+    statement_currency: str | None = _text(st.get("currency")).upper()[:3] or None
+    opening = _num(st.get("opening_balance"))
+    closing = _num(st.get("closing_balance"))
+    last_date: str | None = None
 
-        rows: list[JSON] = obj.get("transactions") or []
-        for t in rows:
-            # the field says the direction; answers sometimes still carry the printed minus sign
-            amount = round(abs(_num(t.get("money_in")) or 0) - abs(_num(t.get("money_out")) or 0), 2)
-            description = re.sub(r"\s+", " ", _text(t.get("description"))).strip()[:300]
-            if not amount:
-                continue
-            if round(abs(amount), 2) not in printed:  # the model can't add money that isn't printed
-                log.warning("page %d: dropped a row whose amount %.2f isn't printed in the PDF", page.number, amount)
-                warnings.append("Page %d: skipped a row that isn't on the statement (%s, %.2f)."
-                                % (page.number, description[:40], amount))
-                continue
-            date = _iso(t.get("date")) or last_date
-            if date is None:
-                warnings.append("Page %d: skipped a row without a date (%s)." % (page.number, description[:40]))
-                continue
-            last_date = date
-            balance = _num(t.get("balance"))
-            if balance is not None and round(abs(balance), 2) not in printed:
-                balance = None  # a balance that isn't printed was made up
-            currency = _text(t.get("currency")).upper()[:3] or statement_currency or default_currency
-            out.append(StatementTxn(date=date, description=description or "(no description)", amount=amount,
-                                    currency=currency, balance=balance, source="llm"))
+    for t in obj.get("transactions") or []:
+        # the field says the direction; answers sometimes still carry the printed minus sign
+        amount = round(abs(_num(t.get("money_in")) or 0) - abs(_num(t.get("money_out")) or 0), 2)
+        description = re.sub(r"\s+", " ", _text(t.get("description"))).strip()[:300]
+        if not amount:
+            continue
+        if round(abs(amount), 2) not in printed:  # the model can't add money that isn't printed
+            log.warning("dropped a row whose amount %.2f isn't printed in the PDF", amount)
+            warnings.append("Skipped a row that isn't on the statement (%s, %.2f)." % (description[:40], amount))
+            continue
+        date = _iso(t.get("date")) or last_date
+        if date is None:
+            warnings.append("Skipped a row without a date (%s)." % description[:40])
+            continue
+        last_date = date
+        balance = _num(t.get("balance"))
+        if balance is not None and round(abs(balance), 2) not in printed:
+            balance = None  # a balance that isn't printed was made up
+        currency = _text(t.get("currency")).upper()[:3] or statement_currency or default_currency
+        out.append(StatementTxn(date=date, description=description or "(no description)", amount=amount,
+                                currency=currency, balance=balance, source="llm"))
 
     if opening is not None and round(abs(opening), 2) not in printed:
         warnings.append("Couldn't confirm the statement's opening balance.")

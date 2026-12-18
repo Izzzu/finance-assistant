@@ -74,7 +74,7 @@ def test_credit_card_balance_check_uses_amount_owed():
 
 
 def test_rows_the_pdf_does_not_contain_are_dropped(fake_parser):
-    def invent(page, obj):
+    def invent(obj):
         obj["transactions"].append({"date": "2026-09-30", "description": "INVENTED", "money_in": None,
                                     "money_out": 999.99, "balance": None, "currency": None})
         obj["transactions"][0]["balance"] = 123456.78  # a balance that isn't printed
@@ -88,7 +88,7 @@ def test_rows_the_pdf_does_not_contain_are_dropped(fake_parser):
 
 
 def test_merged_rows_are_caught_by_the_checks(fake_parser):
-    def merge(page, obj):  # the real model's typical mistake: two rows become one with in AND out
+    def merge(obj):  # the real model's typical mistake: two rows become one with in AND out
         a, b = obj["transactions"][0], obj["transactions"][1]
         a["money_out"], a["description"] = b["money_out"], a["description"] + " " + b["description"]
         del obj["transactions"][1]
@@ -99,7 +99,7 @@ def test_merged_rows_are_caught_by_the_checks(fake_parser):
 
 
 def test_a_minus_sign_on_money_out_is_still_money_out(fake_parser):
-    def signed(page, obj):  # the real model sometimes copies the printed sign: "money_out": -23.40
+    def signed(obj):  # the real model sometimes copies the printed sign: "money_out": -23.40
         for t in obj["transactions"]:
             if t["money_out"]:
                 t["money_out"] = -t["money_out"]
@@ -114,19 +114,29 @@ def test_missing_row_is_detected():
     assert r["balance_check"] == "diff" and r["balance_diff"] == pytest.approx(95.20)
 
 
-def test_one_unreadable_page_does_not_stop_the_others(fake_parser):
-    def fail_page2(page, obj):
-        if page.number == 2:
-            raise llm.LLMError("The local model's answer was cut off", "cut_off")
-        return obj
-    fake_parser.override = fail_page2
-    r = pdf_import.parse_pdf(statements.wise()[0], S)
-    assert {t["currency"] for t in r["transactions"]} == {"CHF"}
-    assert any("Page 2 couldn't be read" in w for w in r["warnings"])
+def test_a_cut_off_answer_is_an_error(fake_parser):
+    # One call for the whole statement: if it is cut off there is no partial result to keep.
+    def cut_off(obj):
+        raise llm.LLMError("The local model's answer was cut off", "cut_off")
+    fake_parser.override = cut_off
+    with pytest.raises(llm.LLMError):
+        pdf_import.parse_pdf(statements.wise()[0], S)
+
+
+def test_invalid_json_is_an_error(fake_parser, monkeypatch):
+    monkeypatch.setattr(pdf_import, "llm_statement", lambda settings, markdown, n: "not json at all")
+    with pytest.raises(llm.LLMError, match="invalid JSON"):
+        pdf_import.parse_pdf(statements.postfinance()[0], S)
+
+
+def test_a_statement_too_long_to_fit_the_context_is_refused(fake_parser, monkeypatch):
+    monkeypatch.setattr(pdf_import, "MAX_CONTENT_CHARS", 10)  # anything real is longer
+    with pytest.raises(pdf_import.ReadError, match="too long"):
+        pdf_import.parse_pdf(statements.postfinance()[0], S)
 
 
 def test_ollama_down_is_an_error(fake_parser):
-    def down(page, obj):
+    def down(obj):
         raise llm.LLMError("Local LLM not reachable at http://127.0.0.1:11434", "unreachable")
     fake_parser.override = down
     with pytest.raises(llm.LLMError):
@@ -134,7 +144,7 @@ def test_ollama_down_is_an_error(fake_parser):
 
 
 def test_dates_are_normalized_and_carried(fake_parser):
-    def odd_dates(page, obj):
+    def odd_dates(obj):
         obj["transactions"][0]["date"] = "01.09.2026"
         obj["transactions"][1]["date"] = ""  # no date -> previous row's date
         return obj
@@ -156,7 +166,7 @@ def test_scanned_pdf_without_text_is_rejected():
 def test_progress_is_reported():
     seen = []
     pdf_import.parse_pdf(statements.wise()[0], S, progress=lambda page, pages, stage: seen.append(stage))
-    assert seen == ["Reading the statement…", "Reading page 1 of 2…", "Reading page 2 of 2…"]
+    assert seen == ["Reading the statement…", "The AI is reading the statement…"]
 
 
 def test_reader_report_and_redaction(tmp_path):

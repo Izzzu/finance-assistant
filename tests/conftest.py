@@ -63,7 +63,7 @@ def fake_ecb(monkeypatch):
 # ---------------------------------------------------------------- statement reader: real page reader, simulated AI
 
 class FakeParserAI:
-    """Stands in for the local AI in pdf_import: answers each page with the JSON the real model should give.
+    """Stands in for the local AI in pdf_import: answers the whole statement with the JSON the real model should give.
 
     The 'right answer' comes from the former rule-based reader (tests/reference_rules.py), which reads
     the synthetic statements exactly. The page reader and all checks still run for real.
@@ -72,23 +72,21 @@ class FakeParserAI:
     def __init__(self):
         self.data = None
         self.calls = 0
-        self.override = None  # fn(page, answer_dict) -> answer_dict, to simulate mistakes
+        self.override = None  # fn(answer_dict) -> answer_dict, to simulate mistakes
 
-    def answer(self, page):
+    def answer(self):
         import reference_rules
         r = reference_rules.parse_pdf(self.data)
-        rows = [t for t in r["transactions"] if t["page"] + 1 == page.number]
-        last = max((t["page"] for t in r["transactions"]), default=0) + 1
         obj = {"statement": {
                    "bank": r["bank"], "currency": None,
                    "statement_type": "credit_card" if r["bank"] == "Swisscard" else "bank_account",
-                   "opening_balance": r["opening"] if page.number == 1 else None,
-                   "closing_balance": r["closing"] if page.number == last else None},
+                   "opening_balance": r["opening"],
+                   "closing_balance": r["closing"]},
                "transactions": [{"date": t["date"], "description": t["description"],
                                  "money_in": t["amount"] if t["amount"] > 0 else None,
                                  "money_out": -t["amount"] if t["amount"] < 0 else None,
-                                 "balance": t["balance"], "currency": t["currency"]} for t in rows]}
-        return self.override(page, obj) if self.override else obj
+                                 "balance": t["balance"], "currency": t["currency"]} for t in r["transactions"]]}
+        return self.override(obj) if self.override else obj
 
 
 @pytest.fixture(autouse=True)
@@ -105,10 +103,10 @@ def fake_parser(request, monkeypatch):
         fake.data = data
         return real_read(data)
 
-    def llm_page(settings, page, n_pages, last_date):
+    def llm_statement(settings, markdown, n_pages):
         fake.calls += 1
-        return json.dumps(fake.answer(page))
+        return json.dumps(fake.answer())
 
     monkeypatch.setattr(pdf_import, "read_pages", read_pages)
-    monkeypatch.setattr(pdf_import, "llm_page", llm_page)
+    monkeypatch.setattr(pdf_import, "llm_statement", llm_statement)
     yield fake

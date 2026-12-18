@@ -262,17 +262,17 @@ def test_no_technical_details_reach_the_ui(client, monkeypatch, fake_parser):
     settings = {"llm_url": "http://127.0.0.1:11434", "llm_model": "qwen3:14b", "parser_model": "qwen3:14b"}
     shown: list[str] = []
 
-    # 1. scan progress texts and page warnings
-    def page2_fails(page, obj):
-        if page.number == 2:
-            raise llm.LLMError("Local model answer was cut off; invalid JSON from qwen3:14b", "cut_off")
+    # 1. scan progress texts and the warnings the reader itself produces
+    def invents_a_row(obj):  # a row that isn't on the statement -> a plain-language warning
+        obj["transactions"].append({"date": "2026-09-30", "description": "GARBAGE", "money_in": None,
+                                    "money_out": 999999.99, "balance": None, "currency": None})
         return obj
-    fake_parser.override = page2_fails
+    fake_parser.override = invents_a_row
     r = pdf_import.parse_pdf(statements.wise()[0], settings, progress=lambda p, n, stage: shown.append(stage))
     shown += r["warnings"]
 
     # 2. the local AI is down while scanning
-    def down(page, obj):
+    def down(obj):
         raise llm.LLMError("Local LLM not reachable at http://127.0.0.1:11434 (<urlopen error [Errno 61]>)", "unreachable")
     fake_parser.override = down
     j = _scan_files(client, [("files", ("pf.pdf", statements.postfinance()[0], "application/pdf"))])
