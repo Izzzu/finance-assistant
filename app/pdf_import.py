@@ -68,7 +68,7 @@ pages, and return all of its transactions as JSON.
   join those lines into one transaction, never two.
 - date: always YYYY-MM-DD with a four-digit year, whatever format the statement prints, e.g. 19.09.26 ->
   2026-09-19, 3 Sep 2026 -> 2026-09-03. Never copy the printed format or leave out the dashes.
-  If there is a Value / Valuta column, use that date. On credit-card statements use the
+  If there is a Value / Valuta column (PostFinance statements), use that date. On credit-card statements use the
   transaction (purchase) date. If a row has no date printed, use the previous row's date.
 - money_in / money_out: positive numbers, exactly as printed, and can also be marked as Debit/Credit. Salary, refunds, money received and card
   payments received are money_in; purchases and payments are money_out. On credit-card statements purchases
