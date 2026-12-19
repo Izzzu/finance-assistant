@@ -21,6 +21,21 @@
 > The sections after the comparison are the analysis as written before the 2026-10-16 rebuild.
 > "Current approach" there means the old rule-based reader.
 
+## Multimodal reader behind a flag (2026-12-19)
+
+Option C, without the text anchoring, is built behind `FEATURE_FLAG_MULTIMODAL=1`: no Markdown. All
+page images go in one call to a multimodal model (`glm-ocr` by default, `LOCAL_ACCOUNTANT_MULTIMODAL_MODEL`
+for another), with the same prompt rules, schema and checks. Live test, same 7 statements, M3 Pro:
+
+| Model | Rows right | Statements perfect | Time per statement | What went wrong |
+|---|---|---|---|---|
+| `glm-ocr` (0.9B, F16) | 1/54 | 0/7 | 13–22 s (115 s when it loops) | Reads rows, dates and descriptions, but not which column an amount is in: amounts go to `money_in` and are copied into `balance`, or the balance is used as the amount. On PostFinance (DE) it kept adding empty rows until the answer was cut off. Some digits were misread (7424.91). The checks dropped every amount not printed in the PDF. |
+| `qwen3-vl:8b` (thinking variant) | not measured | | | Thinks even with `think: false`, so the answer budget is spent before any JSON (cut off). Its reasoning named the columns correctly. The instruct variant (`qwen3-vl:8b-instruct`) isn't installed here. |
+
+Neither the JSON-template prompt GLM-OCR is trained on nor dropping the schema constraint (`format`)
+made glm-ocr assign the columns. It's an OCR model; this step needs a model that reasons about the
+table.
+
 ## Reader comparison: all tools (2026-10-22)
 
 The page reader only has to show it each page clearly enough for LLM to understand it.
