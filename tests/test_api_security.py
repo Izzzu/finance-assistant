@@ -53,6 +53,23 @@ def test_full_flow(client):
     assert len(client.get("/api/imports").json()) == 2
 
 
+def test_full_scan_with_the_multimodal_reader(client, fake_parser, monkeypatch):
+    monkeypatch.setenv("FEATURE_FLAG_MULTIMODAL", "1")
+    j = _scan(client)
+    assert [f["status"] for f in j["files"]] == ["done"] * 3
+    assert all(f["balance_check"] == "ok" for f in j["files"])
+    assert fake_parser.images  # the statements went to the AI as page images
+
+
+def test_status_checks_the_multimodal_model_is_installed(client, monkeypatch):
+    monkeypatch.setenv("FEATURE_FLAG_MULTIMODAL", "1")
+    monkeypatch.delenv("LOCAL_ACCOUNTANT_MULTIMODAL_MODEL", raising=False)
+    s = client.get("/api/status").json()  # only qwen3:14b is installed
+    assert s["llm_ok"] is False and "isn't available" in s["llm_message"]
+    monkeypatch.setattr(llm, "list_models", lambda url: ["qwen3:14b", "glm-ocr:latest"])  # Ollama adds :latest
+    assert client.get("/api/status").json()["llm_ok"] is True
+
+
 def test_deleting_statements_also_removes_their_merchants(client):
     _scan(client)
     with db.db() as c:

@@ -33,6 +33,7 @@ import categorizer
 import db
 import fx
 import llm
+import pdf_import
 import pipeline
 import reports
 import storage
@@ -129,6 +130,11 @@ def _max_scan_bytes() -> int:
 
 # ---------------------------------------------------------------- status & scan
 
+def _installed(model: str, models: list[str]) -> bool:
+    """Ollama lists a model named without a tag, such as glm-ocr, as glm-ocr:latest."""
+    return model in models or (":" not in model and model + ":latest" in models)
+
+
 @app.get("/api/status")
 def status() -> JSON:
     with conn() as c:
@@ -138,13 +144,14 @@ def status() -> JSON:
         months = reports.months(c)
         accounts = reports.accounts(c)
     models: list[str]
+    needed = {s["llm_model"], pdf_import.reader_model(s)}
     if db.server_mode():
         # The AI scales to zero when idle and starts when needed. Asking it here would wake it on every page load.
-        models, llm_ok, llm_msg = sorted({s["llm_model"], s.get("parser_model") or s["llm_model"]}), True, None
+        models, llm_ok, llm_msg = sorted(needed), True, None
     else:
         try:
             models = llm.list_models(s["llm_url"])
-            missing = [m for m in {s["llm_model"], s.get("parser_model") or s["llm_model"]} if m not in models]
+            missing = [m for m in needed if not _installed(m, models)]
             llm_ok = not missing
             llm_msg = None if llm_ok else "The AI chosen in Settings isn't available on this computer."
             if missing:

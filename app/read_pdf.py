@@ -5,7 +5,8 @@
     python3 start.py --read export.csv               # which columns were recognized, rows read
 
 Nothing is saved and nothing is sent anywhere. For PDFs it prints the statement Markdown the local AI is
-shown and the AI's raw JSON answer, then the checks and the extracted transactions.
+shown (with FEATURE_FLAG_MULTIMODAL=1: a line per page image) and the AI's raw JSON answer, then the
+checks and the extracted transactions.
 """
 from __future__ import annotations
 
@@ -106,7 +107,8 @@ def run(path: str, redact_mode: bool = False, out: TextIO = sys.stdout, settings
     p("=" * 100)
     p("Statement reader report%s" % ("  (REDACTED: letters -> x, digits -> 9; structure words kept)" if redact_mode else
                                       "  (contains your data - do not share; use --redact for a shareable version)"))
-    p("parser model: %s" % (settings.get("parser_model") or pdf_import.DEFAULT_PARSER_MODEL))
+    p("reader model: %s%s" % (pdf_import.reader_model(settings),
+                              "  (multimodal: reads the page images; no Markdown)" if pdf_import.multimodal() else ""))
     for t in trace:
         p("=" * 100)
         p("The statement - what the AI was shown")

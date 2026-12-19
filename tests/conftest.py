@@ -72,6 +72,9 @@ class FakeParserAI:
     def __init__(self):
         self.data = None
         self.calls = 0
+        self.images = None  # the page images the multimodal AI was given (PNG bytes)
+        import pdf_import
+        self.real_llm_statement_images = pdf_import.llm_statement_images  # the real request (made before patching)
         self.override = None  # fn(answer_dict) -> answer_dict, to simulate mistakes
 
     def answer(self):
@@ -97,16 +100,27 @@ def fake_parser(request, monkeypatch):
     import json
     import pdf_import
     fake = FakeParserAI()
-    real_read = pdf_import.read_pages
+    real_read, real_read_images = pdf_import.read_pages, pdf_import.read_page_images
 
     def read_pages(data):
         fake.data = data
         return real_read(data)
 
+    def read_page_images(data, dpi):  # FEATURE_FLAG_MULTIMODAL: the pages are still rendered for real
+        fake.data = data
+        return real_read_images(data, dpi)
+
     def llm_statement(settings, markdown, n_pages):
         fake.calls += 1
         return json.dumps(fake.answer())
 
+    def llm_statement_images(settings, images):
+        fake.calls += 1
+        fake.images = images
+        return json.dumps(fake.answer())
+
     monkeypatch.setattr(pdf_import, "read_pages", read_pages)
+    monkeypatch.setattr(pdf_import, "read_page_images", read_page_images)
     monkeypatch.setattr(pdf_import, "llm_statement", llm_statement)
+    monkeypatch.setattr(pdf_import, "llm_statement_images", llm_statement_images)
     yield fake

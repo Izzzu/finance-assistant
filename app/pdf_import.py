@@ -6,13 +6,21 @@
      - every amount must be printed in the PDF's text layer (rows the PDF doesn't contain are dropped)
      - opening + movements = closing, or each running balance follows from the row before
 
+With FEATURE_FLAG_MULTIMODAL=1, steps 1 and 2 change: there is no Markdown. Each page is rendered as
+an image, and a multimodal model (glm-ocr unless LOCAL_ACCOUNTANT_MULTIMODAL_MODEL names another) reads
+the transactions straight from all the page images, in one call. The checks in step 3 are the same,
+still against the PDF's own text layer.
+
 The PDF itself never leaves this computer.
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import logging
+import math
+import os
 import re
 from collections.abc import Callable, Sequence
 from typing import TypedDict
@@ -20,11 +28,29 @@ from typing import TypedDict
 import llm
 from domain import JSON, BalanceCheck, ReadError, ReadResult, Settings, StatementTxn
 from importer import parse_amount
-from pdf_pages import FORMAT, read_pages
+from pdf_pages import FORMAT, IMAGE_FORMAT, PageImage, Size, read_page_images, read_pages
 from textutil import last4
 
 DEFAULT_PARSER_MODEL = "qwen3:14b"
 log = logging.getLogger("local_accountant.pdf")
+
+MULTIMODAL_FLAG = "FEATURE_FLAG_MULTIMODAL"
+MULTIMODAL_MODEL_ENV = "LOCAL_ACCOUNTANT_MULTIMODAL_MODEL"
+DEFAULT_MULTIMODAL_MODEL = "glm-ocr"
+
+
+def multimodal() -> bool:
+    """FEATURE_FLAG_MULTIMODAL=1: a multimodal model reads the page images; no Markdown step."""
+    return os.environ.get(MULTIMODAL_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def multimodal_model() -> str:
+    return os.environ.get(MULTIMODAL_MODEL_ENV, "").strip() or DEFAULT_MULTIMODAL_MODEL
+
+
+def reader_model(settings: Settings) -> str:
+    """The model that reads statement PDFs: the multimodal one when the flag is on, else the parser model."""
+    return multimodal_model() if multimodal() else settings.get("parser_model") or DEFAULT_PARSER_MODEL
 
 # The whole statement goes to the model in one call, so a transaction split across a page break or
 # over several lines is never cut between calls. Everything has to fit the context window the hosted
@@ -34,6 +60,15 @@ PARSER_NUM_PREDICT = 8000  # tokens kept for the JSON answer (a cut-off answer i
 # Keep prompt + answer inside the context. At ~3 characters per token for dense tables and numbers,
 # and leaving ~2000 characters for the instructions:
 MAX_CONTENT_CHARS = (llm.SERVER_NUM_CTX - PARSER_NUM_PREDICT) * 3 - 2000  # ≈ 23k characters
+
+# Page images share that context. A vision model makes one token of each patch of about 28 × 28 pixels
+# (GLM-OCR; Qwen3-VL's 32 × 32 patches make fewer). The pages are rendered at the highest DPI, up to
+# IMAGE_MAX_DPI, at which all of them fit next to the instructions (~600 tokens) and the answer. Below
+# IMAGE_MIN_DPI small print gets hard to read, so a statement that would need it is refused instead.
+IMAGE_PATCH = 28
+IMAGE_MAX_DPI = 150
+IMAGE_MIN_DPI = 100
+MAX_IMAGE_TOKENS = llm.SERVER_NUM_CTX - PARSER_NUM_PREDICT - 1000  # ≈ 7400 tokens: 5 A4 pages at 100 dpi
 
 SCHEMA: JSON = {
     "type": "object", "required": ["statement", "transactions"],
@@ -59,7 +94,7 @@ SCHEMA: JSON = {
                 "currency": {"type": ["string", "null"]}}}}},
 }
 
-INSTRUCTIONS = """You read a whole bank or credit-card statement (%s), which may run across several
+_INSTRUCTIONS = """You read a whole bank or credit-card statement (%s), which may run across several
 pages, and return all of its transactions as JSON.
 - One entry per transaction. Every table row that has an amount (in a credit, debit, in, out or amount
   column) is its own transaction, EVEN IF ITS DATE CELL IS EMPTY - an empty date only means "same day as
@@ -77,7 +112,9 @@ pages, and return all of its transactions as JSON.
 - Opening/previous balance, closing/new balance, carried/brought forward lines, totals and summaries are NOT
   transactions. Put opening and closing balance into "statement" if the statement shows them.
 - statement.bank: the bank or card issuer's name. statement_type: credit_card or bank_account.
-- Copy digits exactly. Never invent anything. If there are no transactions, return an empty list.""" % FORMAT
+- Copy digits exactly. Never invent anything. If there are no transactions, return an empty list."""
+INSTRUCTIONS = _INSTRUCTIONS % FORMAT
+IMAGE_INSTRUCTIONS = _INSTRUCTIONS % IMAGE_FORMAT
 
 NUM_RE = re.compile(r"\d{1,3}(?:[ '’, ]\d{3})+[.,]\d{2}|\d+[.,]\d{2}")
 
@@ -111,6 +148,38 @@ def llm_statement(settings: Settings, markdown: str, n_pages: int) -> str:
     return llm.chat(settings, [{"role": "user", "content": prompt}], SCHEMA, timeout=900,
                     model=settings.get("parser_model") or DEFAULT_PARSER_MODEL,
                     options={"num_ctx": llm.SERVER_NUM_CTX, "num_predict": PARSER_NUM_PREDICT})
+
+
+def llm_statement_images(settings: Settings, images: Sequence[bytes]) -> str:
+    """Ask the multimodal model for the whole statement's transactions in one call, straight from the
+    page images (PNG, in page order). Returns raw JSON text."""
+    pages = "" if len(images) <= 1 else (
+        " The statement has %d pages, one image per page, in order; return the transactions from every "
+        "page, in order." % len(images))
+    message: llm.Message = {"role": "user", "content": IMAGE_INSTRUCTIONS + pages,
+                            "images": [base64.b64encode(png).decode("ascii") for png in images]}
+    return llm.chat(settings, [message], SCHEMA, timeout=900, model=multimodal_model(),
+                    options={"num_ctx": llm.SERVER_NUM_CTX, "num_predict": PARSER_NUM_PREDICT})
+
+
+def image_tokens(width: int, height: int) -> int:
+    """About how many tokens a vision model makes of an image this many pixels wide and high."""
+    return math.ceil(width / IMAGE_PATCH) * math.ceil(height / IMAGE_PATCH)
+
+
+def image_dpi(sizes: Sequence[Size]) -> int:
+    """The DPI to render the pages at (their sizes in points): the sharpest at which all of them fit the
+    context together. A statement that only fits below IMAGE_MIN_DPI is refused with ReadError."""
+    def tokens(dpi: int) -> int:
+        return sum(image_tokens(math.ceil(w * dpi / 72), math.ceil(h * dpi / 72)) for w, h in sizes)
+
+    for dpi in range(IMAGE_MAX_DPI, IMAGE_MIN_DPI - 1, -1):
+        if tokens(dpi) <= MAX_IMAGE_TOKENS:
+            return dpi
+    a4 = MAX_IMAGE_TOKENS // image_tokens(math.ceil(595 * IMAGE_MIN_DPI / 72), math.ceil(842 * IMAGE_MIN_DPI / 72))
+    raise ReadError(
+        "This statement is too long to read in one go (%d pages; about %d A4 pages fit). Please split it "
+        "into shorter statements and upload them separately." % (len(sizes), a4))
 
 
 def _iso(s: object) -> str | None:
@@ -205,7 +274,8 @@ def parse_pdf(data: bytes, settings: Settings, default_currency: str = "CHF", pr
     """Statement PDF -> transactions, statement balances, balance check and warnings.
 
     progress(page, pages, stage) reports what's happening; trace receives one PageTrace per page,
-    so what the AI was shown and its answers can be printed.
+    so what the AI was shown and its answers can be printed. With FEATURE_FLAG_MULTIMODAL the AI is
+    shown the page images, and the trace says so instead of holding them.
     """
     n = 0
 
@@ -214,37 +284,47 @@ def parse_pdf(data: bytes, settings: Settings, default_currency: str = "CHF", pr
             progress(page, n, stage)
 
     step(0, "Reading the statement…")
-    pages = read_pages(data)
-    n = len(pages)
-    full_text = "\n".join(p.text for p in pages)
+    # One call for the whole statement, so a row split across a page break stays together. Refuse a
+    # statement too long to fit the context rather than lose its tail. `shown` is what the AI is shown,
+    # for the trace: the Markdown, or a line about each page image.
+    images: list[PageImage] | None = None
+    if multimodal():
+        images = read_page_images(data, image_dpi)
+        n = len(images)
+        texts = [p.text for p in images]
+        shown = "\n".join("----- PAGE %d ----- (an image, %d × %d pixels at %d dpi, for %s)"
+                          % (p.number, p.width, p.height, p.dpi, multimodal_model()) for p in images)
+    else:
+        pages = read_pages(data)
+        n = len(pages)
+        texts = [p.text for p in pages]
+        shown = "\n\n".join(  # pages joined with markers
+            p.content if n == 1 else "----- PAGE %d -----\n%s" % (p.number, p.content) for p in pages)
+        if len(shown) > MAX_CONTENT_CHARS:
+            raise ReadError(
+                "This statement is too long to read in one go (%d pages, %d characters; the limit is about "
+                "%d). Please split it into shorter statements and upload them separately."
+                % (n, len(shown), MAX_CONTENT_CHARS))
+    full_text = "\n".join(texts)
     warnings: list[str] = []
     out: list[StatementTxn] = []
     printed = text_numbers(full_text)  # every amount printed anywhere in the PDF
 
-    # One call for the whole statement: pages joined with markers, so a row split across a page break
-    # stays together. Refuse a statement too long to fit the context rather than lose its tail.
-    markdown = "\n\n".join(
-        p.content if n == 1 else "----- PAGE %d -----\n%s" % (p.number, p.content) for p in pages)
-    if len(markdown) > MAX_CONTENT_CHARS:
-        raise ReadError(
-            "This statement is too long to read in one go (%d pages, %d characters; the limit is about "
-            "%d). Please split it into shorter statements and upload them separately."
-            % (n, len(markdown), MAX_CONTENT_CHARS))
-
     step(n, "The AI is reading the statement…")
     try:
-        answer = llm_statement(settings, markdown, n)
+        answer = (llm_statement(settings, shown, n) if images is None
+                  else llm_statement_images(settings, [p.png for p in images]))
         obj: JSON = json.loads(answer)
     except llm.LLMError:
         if trace is not None:
-            trace.append(PageTrace(page=n, content=markdown, answer=None, error="the local AI failed"))
+            trace.append(PageTrace(page=n, content=shown, answer=None, error="the local AI failed"))
         raise
     except ValueError as e:  # the model's answer wasn't valid JSON
         if trace is not None:
-            trace.append(PageTrace(page=n, content=markdown, answer=None, error=str(e)))
+            trace.append(PageTrace(page=n, content=shown, answer=None, error=str(e)))
         raise llm.LLMError("the statement parser returned invalid JSON: %s" % e, "invalid") from e
     if trace is not None:
-        trace.append(PageTrace(page=n, content=markdown, answer=answer, error=None))
+        trace.append(PageTrace(page=n, content=shown, answer=answer, error=None))
 
     st: JSON = obj.get("statement") or {}
     bank_name: str | None = _text(st.get("bank")).strip()[:40] or None

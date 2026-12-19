@@ -100,7 +100,7 @@ def _warm_up(job: Job, settings: Settings) -> None:
         return
     job["stage"] = "starting"
     seconds = float(os.environ.get("LOCAL_ACCOUNTANT_LLM_WARMUP_SECONDS", "300"))
-    llm.warm_up(settings, settings.get("parser_model") or settings["llm_model"], seconds)
+    llm.warm_up(settings, pdf_import.reader_model(settings), seconds)
     job["stage"] = "queued"
 
 
