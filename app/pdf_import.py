@@ -254,7 +254,8 @@ def parse_pdf(data: bytes, settings: Settings, default_currency: str = "CHF", pr
     closing = _num(st.get("closing_balance"))
     last_date: str | None = None
 
-    for t in obj.get("transactions") or []:
+    rows: list[JSON] = obj.get("transactions") or []
+    for t in rows:
         # the field says the direction; answers sometimes still carry the printed minus sign
         amount = round(abs(_num(t.get("money_in")) or 0) - abs(_num(t.get("money_out")) or 0), 2)
         description = re.sub(r"\s+", " ", _text(t.get("description"))).strip()[:300]
