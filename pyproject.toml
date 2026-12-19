@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "Private personal-finance assistant: bank statements -> categorized reports, with a local AI only"
 readme = "README.md"
 license = "AGPL-3.0-only"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "fastapi",
     "uvicorn",
@@ -39,7 +39,7 @@ include = ["app", "start.py", "tests"]
 exclude = ["**/__pycache__", ".venv", ".venv-bakeoff", "bakeoff", "tests/reference_rules.py"]
 strict = ["app", "start.py"]          # the app itself: strict typing
 typeCheckingMode = "standard"         # tests: standard checking
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
 extraPaths = ["app", "tests"]

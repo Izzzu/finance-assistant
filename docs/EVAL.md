@@ -25,7 +25,7 @@ The automated tests cover:
 - API and security: host check, cross-site protection, non-local AI refused, and a
   **no-data-leaves** test that runs a full scan with the internet blocked
 
-CI runs the suite on macOS, Windows and Linux with Python 3.10 and 3.13.
+CI runs the suite on macOS, Windows and Linux with Python 3.11 and 3.13.
 
 ## Categorization accuracy with the real model
 
