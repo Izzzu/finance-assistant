@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-import stat
 import tempfile
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -231,6 +230,7 @@ def _owner_only(path: Path, is_dir: bool) -> None:
     """chmod 700/600 on macOS/Linux. On Windows, user profile folders are already per-user."""
     if os.name == "nt":
         return
+    import stat  # here, not at the top: pyright on Windows sees this line as unreachable, so a top-level import counts as unused
     os.chmod(str(path), stat.S_IRWXU if is_dir else stat.S_IRUSR | stat.S_IWUSR)
 
 
