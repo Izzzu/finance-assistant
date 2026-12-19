@@ -18,7 +18,8 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypedDict
+
+from typing_extensions import TypedDict  # pydantic needs this TypedDict on Python < 3.12 (Job is a route's return type)
 
 import categorizer
 import db
