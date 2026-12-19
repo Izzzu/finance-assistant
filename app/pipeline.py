@@ -22,6 +22,7 @@ from typing import TypedDict
 
 import categorizer
 import db
+import diagnostics
 import fx
 import importer
 import llm
@@ -136,7 +137,8 @@ def _run(job: Job, files: list[tuple[str, bytes]], path: Path | None = None) -> 
                 def progress(done: int, total: int) -> None:
                     job["progress"] = JobProgress(done=done, total=total)
 
-                summary: JSON = dict(categorizer.run(conn, settings, progress))
+                with diagnostics.task("categorizing"):
+                    summary: JSON = dict(categorizer.run(conn, settings, progress))
                 summary["without_rate"] = missing
                 job["summary"] = summary
         except Exception as e:
@@ -230,7 +232,13 @@ def ingest(conn: sqlite3.Connection, name: str, data: bytes, settings: Settings,
         def on_page(page: int, pages: int, stage: str) -> None:
             if progress:
                 progress(stage)
-        r = pdf_import.parse_pdf(data, settings, default_currency=main, progress=on_page)
+        trace: list[pdf_import.PageTrace] | None = [] if diagnostics.folder() else None
+        try:
+            with diagnostics.task("reading", name):
+                r = pdf_import.parse_pdf(data, settings, default_currency=main, progress=on_page, trace=trace)
+        finally:
+            if trace is not None:
+                diagnostics.reader_trace(name, trace)
     elif name.lower().endswith((".csv", ".txt")):
         r = _read_csv(name, data, main)
     else:

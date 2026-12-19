@@ -62,6 +62,8 @@ Environment variables (optional):
 | `FINANCE_DATA_DIR` | `./data` | Where the database and the cached ECB file live |
 | `LOCAL_ACCOUNTANT_LLM_HOSTS` | (empty) | Comma-separated extra LLM hosts for server mode, e.g. `ollama`. Only private IPs or single-label names are accepted. |
 | `LOCAL_ACCOUNTANT_ALLOWED_HOSTS` | (empty) | Comma-separated extra `Host` header values the web server accepts (server mode) |
+| `LOCAL_ACCOUNTANT_SERVER_CONTEXT` | (empty) | `1`: every AI request uses the hosted app's context size (16k), so the model loads once, as in server mode. For measuring the AI locally |
+| `LOCAL_ACCOUNTANT_DIAGNOSTICS_DIR` | (empty) | A folder for diagnostics: each AI request's token and time counters (`requests.jsonl`), and what the statement reader showed the AI with its raw answer (`reader/<file>.json`). Holds the full text of your statements: keep it private. Ignored in server mode |
 
 Launcher options: `uv run start.py --port 9000 --no-browser`.
 

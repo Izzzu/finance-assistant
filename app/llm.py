@@ -14,6 +14,7 @@ from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
 import db
+import diagnostics
 from domain import JSON, Settings
 
 log = logging.getLogger("local_accountant.llm")
@@ -22,6 +23,12 @@ log = logging.getLogger("local_accountant.llm")
 # changes, and on the hosted GPU each reload costs a minute or more. Big enough for the longest
 # statement page; the T4 has room for it.
 SERVER_NUM_CTX = 16384
+
+
+def fixed_context() -> bool:
+    """Every request uses SERVER_NUM_CTX: in server mode, or locally with LOCAL_ACCOUNTANT_SERVER_CONTEXT=1
+    (to measure the AI as the hosted app runs it: the model loads once, with the same memory)."""
+    return db.server_mode() or os.environ.get("LOCAL_ACCOUNTANT_SERVER_CONTEXT", "").strip() == "1"
 
 # No ProxyHandler entries: never route requests through HTTP(S)_PROXY env settings.
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -106,7 +113,7 @@ def chat(settings: Settings, messages: list[Message], schema: JSON | None = None
          model: str | None = None, options: dict[str, Any] | None = None) -> str:
     """One chat request to the local model. options: extra Ollama options (num_ctx, num_predict, ...)."""
     opts: dict[str, Any] = {"temperature": 0, "seed": 42, "num_ctx": 8192, **(options or {})}
-    if db.server_mode():
+    if fixed_context():
         opts["num_ctx"] = SERVER_NUM_CTX
     body: JSON = {
         "model": model or settings["llm_model"],
@@ -117,7 +124,20 @@ def chat(settings: Settings, messages: list[Message], schema: JSON | None = None
     }
     if schema:
         body["format"] = schema
-    out = _post(settings["llm_url"], "/api/chat", body, timeout)
+    seen: JSON = {"model": body["model"], "num_ctx": opts["num_ctx"]}
+    t0 = time.monotonic()
+    try:
+        out = _post(settings["llm_url"], "/api/chat", body, timeout)
+    except LLMError as e:
+        diagnostics.request({**seen, "seconds": round(time.monotonic() - t0, 3), "error": e.kind,
+                             "timed_out": "timed out" in str(e)})
+        raise
+    diagnostics.request({**seen, "seconds": round(time.monotonic() - t0, 3),
+                         "prompt_tokens": int(out.get("prompt_eval_count") or 0),
+                         "prompt_seconds": int(out.get("prompt_eval_duration") or 0) / 1e9,
+                         "tokens": int(out.get("eval_count") or 0),
+                         "token_seconds": int(out.get("eval_duration") or 0) / 1e9,
+                         "cut_off": out.get("done_reason") == "length"})
     if out.get("done_reason") == "length":
         raise LLMError("The local model's answer was cut off (it may have got stuck repeating itself).", "cut_off")
     message: JSON = out.get("message") or {}
